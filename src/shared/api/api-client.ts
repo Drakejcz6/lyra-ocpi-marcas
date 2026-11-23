@@ -1,0 +1,90 @@
+import type {
+  AuditEvent,
+  AuditLogParams,
+  BatchStatus,
+  CreateUserPayload,
+  DashboardMetrics,
+  DecisionPayload,
+  DraftDictamen,
+  DraftUpdatePayload,
+  DistinctivenessResult,
+  ExamDetail,
+  ExamListParams,
+  ExamSummary,
+  FeedbackPayload,
+  Interference,
+  JobStatus,
+  LoginPayload,
+  LoginResponse,
+  MonitoringMetrics,
+  ModelVersion,
+  NizaGlossaryItem,
+  NizaValidation,
+  Paginated,
+  PowerValidation,
+  RefreshResponse,
+  UpdateUserPayload,
+  User,
+} from '@/shared/types';
+
+/**
+ * Contrato único de API del sistema OCPI.
+ *
+ * Implementaciones:
+ *  - HttpApiClient: comunicación real con Django/DRF en /api/v1 (axios).
+ *  - MockApiClient: datos simulados en memoria (NEXT_PUBLIC_USE_MOCKS=true).
+ *
+ * Los componentes NUNCA consumen Axios ni endpoints directamente:
+ * siempre pasan por hooks (TanStack Query) que usan esta interfaz.
+ */
+export interface ApiClient {
+  auth: {
+    login(payload: LoginPayload): Promise<LoginResponse>;
+    refresh(refreshToken: string): Promise<RefreshResponse>;
+    logout(): Promise<void>;
+    me(): Promise<User>;
+  };
+  exams: {
+    list(params?: ExamListParams): Promise<Paginated<ExamSummary>>;
+    detail(id: string): Promise<ExamDetail>;
+    /** Lanza el análisis de IA (interferencias, Niza, distintividad). */
+    startAnalysis(id: string): Promise<{ jobId: string }>;
+    /** Estado del job asíncrono (polling cada 2s o SSE/WS futuro). */
+    job(jobId: string): Promise<JobStatus>;
+    interferences(id: string): Promise<Interference[]>;
+    nizaValidation(id: string): Promise<NizaValidation>;
+    distinctiveness(id: string): Promise<DistinctivenessResult>;
+    powerValidation(id: string): Promise<PowerValidation>;
+    generateDraft(id: string): Promise<DraftDictamen>;
+    updateDraft(id: string, payload: DraftUpdatePayload): Promise<DraftDictamen>;
+    /** Human-in-the-loop: aceptar / corregir / rechazar la recomendación. */
+    decision(id: string, payload: DecisionPayload): Promise<{ ok: boolean }>;
+    /** Retroalimentación para re-entrenamiento con aprendizaje activo. */
+    feedback(id: string, payload: FeedbackPayload): Promise<{ ok: boolean }>;
+    audit(id: string): Promise<AuditEvent[]>;
+  };
+  dashboard: {
+    metrics(): Promise<DashboardMetrics>;
+  };
+  glossary: {
+    search(q: string): Promise<NizaGlossaryItem[]>;
+  };
+  batch: {
+    upload(fileNames: string[]): Promise<{ batchId: string }>;
+    status(batchId: string): Promise<BatchStatus>;
+    list(): Promise<BatchStatus[]>;
+  };
+  admin: {
+    retrain(reason?: string): Promise<{ jobId: string }>;
+    modelVersions(): Promise<ModelVersion[]>;
+    rollback(versionId: string): Promise<ModelVersion>;
+    monitoring(): Promise<MonitoringMetrics>;
+    auditLogs(params?: AuditLogParams): Promise<Paginated<AuditEvent>>;
+  };
+  users: {
+    list(params?: { page?: number; search?: string }): Promise<Paginated<User>>;
+    create(payload: CreateUserPayload): Promise<User>;
+    update(id: string, payload: UpdateUserPayload): Promise<User>;
+    remove(id: string): Promise<void>;
+  };
+}
