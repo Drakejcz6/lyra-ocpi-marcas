@@ -4,15 +4,35 @@ Provee clientes API autenticados por rol y fábricas de dominio. Los tests no
 dependen de orden: cada test crea su propio estado con factory_boy.
 """
 
+import uuid
 from datetime import timedelta
 
 import pytest
+from django.core.cache import cache
 from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.accounts.models import Role
 from apps.accounts.tests.factories import UserFactory
 from apps.exams.tests.factories import ExamFactory
+
+
+@pytest.fixture(autouse=True)
+def _isolate_cache():
+    """Aísla la cache (LocMem en pruebas) entre tests.
+
+    Los candados lógicos (apps.common.locks) y las entradas de idempotencia
+    viven en la cache: sin este reset, un test contaminaría al siguiente.
+    """
+    cache.clear()
+    yield
+    cache.clear()
+
+
+@pytest.fixture
+def idempotency_key() -> str:
+    """Clave Idempotency-Key (UUID v4) lista para los POST críticos."""
+    return str(uuid.uuid4())
 
 
 @pytest.fixture
@@ -43,6 +63,12 @@ def supervisor_user(db):  # type: ignore[no-untyped-def]
 def admin_user(db):  # type: ignore[no-untyped-def]
     """Usuario ADMIN de prueba."""
     return UserFactory(role=Role.ADMIN, username="admin_t")
+
+
+@pytest.fixture
+def second_admin_user(db):  # type: ignore[no-untyped-def]
+    """Segundo ADMIN para pruebas de concurrencia entre administradores."""
+    return UserFactory(role=Role.ADMIN, username="admin_t2")
 
 
 @pytest.fixture

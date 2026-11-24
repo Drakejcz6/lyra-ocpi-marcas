@@ -230,8 +230,8 @@ def test_retrain_abortado_por_f1_degradacion(admin_client, monkeypatch):
             return -0.10
 
     monkeypatch.setattr(admin_tasks.random, "Random", RngDegradado)
-    job = create_retrain_job("MANUAL", "prueba degradación")
-    admin_tasks.retrain_model(str(job.pk), "MANUAL")
+    job, lock_token = create_retrain_job("MANUAL", "prueba degradación")
+    admin_tasks.retrain_model(str(job.pk), "MANUAL", lock_token)
 
     job.refresh_from_db()
     assert job.status == RetrainStatus.ABORTED

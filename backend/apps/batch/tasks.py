@@ -4,12 +4,17 @@ El análisis se llama DIRECTAMENTE (`run_analysis(exam_id, job_id)`, tarea del
 agente de exámenes) dentro de la tarea del worker: cada ítem avanza en el
 JSONField `results` de forma independiente e idempotente (solo se procesan los
 ítems QUEUED, de modo que un reintento del worker no duplica exámenes).
+
+Concurrencia: el worker "reclama" el lote con `select_for_update` +
+transición a PROCESSING en transacción atómica; una segunda ejecución
+simultánea (doble enqueue) ve PROCESSING y termina sin duplicar trabajo.
 """
 
 import logging
 from pathlib import Path
 
 from celery import shared_task
+from django.db import transaction
 from django.utils import timezone
 
 from apps.batch.models import BatchItemState, BatchJob, BatchState
@@ -50,6 +55,22 @@ def _create_exam_for_item(*, job: BatchJob, batch_id: str, idx: int, file_name: 
     )
 
 
+def _claim_batch(batch_id: str) -> tuple[BatchJob, bool]:
+    """Reclama el lote para este worker con lock de fila (regla anti-doble-proceso).
+
+    Devuelve (job, claimed): claimed=False si otro worker ya lo tomó
+    (PROCESSING) o ya terminó (COMPLETED). La transacción es corta: solo el
+    cambio de estado; el procesamiento largo ocurre fuera del lock.
+    """
+    with transaction.atomic():
+        job = BatchJob.objects.select_for_update().get(pk=batch_id)
+        if job.status in (BatchState.PROCESSING, BatchState.COMPLETED):
+            return job, False
+        job.status = BatchState.PROCESSING
+        job.save(update_fields=["status", "updated_at"])
+        return job, True
+
+
 @shared_task(
     bind=True,
     autoretry_for=(Exception,),
@@ -62,14 +83,13 @@ def process_batch(self, batch_id: str) -> str:
     """Procesa los ítems QUEUED del lote y marca el estado global final.
 
     Idempotente: los ítems PROCESSING/DONE/FAILED se saltan; el lote queda
-    COMPLETED (o FAILED si todos los ítems fallaron).
+    COMPLETED (o FAILED si todos los ítems fallaron). Con doble enqueue, la
+    segunda ejecución pierde el reclamo y no duplica procesamiento.
     """
-    job = BatchJob.objects.get(pk=batch_id)
-    if job.status == BatchState.COMPLETED:
+    job, claimed = _claim_batch(batch_id)
+    if not claimed:
+        logger.info("Lote %s ya en procesamiento/completado; ejecución omitida.", batch_id)
         return str(job.pk)
-
-    job.status = BatchState.PROCESSING
-    job.save(update_fields=["status", "updated_at"])
 
     for idx, item in enumerate(job.results):
         if item.get("status") != BatchItemState.QUEUED:

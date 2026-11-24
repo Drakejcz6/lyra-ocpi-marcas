@@ -2,16 +2,23 @@
 
 from typing import TYPE_CHECKING
 
+from django.db import transaction
+
 from apps.ai_engine.interfaces import SignContext
 from apps.audit.services import AuditAction, record_audit_event
 from apps.common.exceptions import business_conflict
 from apps.common.jobs import create_job, update_job
+from apps.common.locks import acquire_lock, release_lock
 from apps.exams.models import Exam, ExamStatus
 
 if TYPE_CHECKING:  # pragma: no cover
     from rest_framework.request import Request
 
     from apps.accounts.models import User
+
+# TTL del candado lógico por examen (SETNX en Redis/LocMem): cubre el análisis
+# completo y actúa como red de seguridad si el worker muere a mitad de camino.
+ANALYSIS_LOCK_TTL_SECONDS = 600
 
 
 def build_engine_context(exam: Exam) -> SignContext:
@@ -60,31 +67,45 @@ def compute_ai_confidence(
 def start_analysis(exam: Exam, user: "User", request: "Request") -> str:
     """Encola el análisis de IA del examen y devuelve el `job_id`.
 
-    Reglas:
-    - Si el examen ya está IN_ANALYSIS se rechaza con 409 CONFLICT.
-    - Marca el examen como IN_ANALYSIS, registra el evento de estado y la
-      auditoría, y despacha la tarea Celery `run_analysis`.
+    Reglas de concurrencia (hallazgo análisis duplicado):
+    - Candado lógico SETNX `analysis:{exam_id}` (TTL 600 s): dos POST
+      simultáneos producen un 200 y un 409 ANALYSIS_IN_PROGRESS. El dueño del
+      candado es la tarea Celery, que lo libera al terminar (o TTL si muere).
+    - Transacción atómica con `select_for_update` y re-chequeo del estado
+      bajo lock (TOCTOU) como segunda línea de defensa en PostgreSQL.
     """
-    if exam.status == ExamStatus.IN_ANALYSIS:
+    lock_name = f"analysis:{exam.pk}"
+    lock_token = acquire_lock(lock_name, ANALYSIS_LOCK_TTL_SECONDS)
+    if lock_token is None:
         raise business_conflict("El análisis ya está en proceso.", "ANALYSIS_IN_PROGRESS")
 
-    job_id = create_job("Análisis de IA")
-    update_job(job_id, status="RUNNING", progress=0, stage="Iniciando")
-    exam.status = ExamStatus.IN_ANALYSIS
-    exam.add_status_event(ExamStatus.IN_ANALYSIS, actor=user.username)
-    exam.save(update_fields=["status", "updated_at"])
-    record_audit_event(
-        action=AuditAction.ANALYSIS_STARTED,
-        resource_type="exam",
-        resource_id=str(exam.pk),
-        actor=user,
-        target=exam.file_number,
-        payload={"jobId": job_id},
-        request=request,
-    )
+    try:
+        with transaction.atomic():
+            locked_exam = Exam.objects.select_for_update().get(pk=exam.pk)
+            if locked_exam.status == ExamStatus.IN_ANALYSIS:
+                raise business_conflict("El análisis ya está en proceso.", "ANALYSIS_IN_PROGRESS")
+
+            job_id = create_job("Análisis de IA")
+            update_job(job_id, status="RUNNING", progress=0, stage="Iniciando")
+            locked_exam.status = ExamStatus.IN_ANALYSIS
+            locked_exam.add_status_event(ExamStatus.IN_ANALYSIS, actor=user.username)
+            locked_exam.save(update_fields=["status", "updated_at"])
+            record_audit_event(
+                action=AuditAction.ANALYSIS_STARTED,
+                resource_type="exam",
+                resource_id=str(locked_exam.pk),
+                actor=user,
+                target=locked_exam.file_number,
+                payload={"jobId": job_id},
+                request=request,
+            )
+    except Exception:
+        release_lock(lock_name, lock_token)
+        raise
 
     # Importación diferida: tasks.py importa services y evita el ciclo.
+    # El token viaja en los argumentos: la tarea dueña libera el candado.
     from apps.exams import tasks
 
-    tasks.run_analysis.delay(str(exam.pk), job_id)
+    tasks.run_analysis.delay(str(exam.pk), job_id, lock_token)
     return job_id

@@ -1,9 +1,16 @@
-"""Servicios de decisiones: reglas de negocio 9 (análisis completo) y 10 (poder)."""
+"""Servicios de decisiones: reglas de negocio 9 (análisis completo) y 10 (poder).
+
+Concurrencia (hallazgo lost updates): la decisión corre en una transacción
+atómica con `select_for_update` sobre el examen (bloqueo pesimista de fila) y
+una restricción UNIQUE de BD (`unique_decision_per_exam`) como última línea de
+defensa; dos examinadores simultáneos producen un único 200 y un
+409 DECISION_ALREADY_TAKEN, nunca dos decisiones.
+"""
 
 from typing import TYPE_CHECKING
 
 from django.apps import apps
-from django.db import transaction
+from django.db import IntegrityError, transaction
 
 from apps.audit.services import AuditAction, record_audit_event
 from apps.common.exceptions import business_conflict
@@ -123,13 +130,38 @@ def _build_ai_output_snapshot(exam: Exam, power: "PowerValidation") -> dict:
     }
 
 
-@transaction.atomic
 def submit_decision(exam: Exam, payload: dict, user: "User", request: "Request") -> dict[str, bool]:
     """Valida reglas 9/10, persiste la decisión y transiciona el estado del examen.
 
     Devuelve {"ok": True}; lanza 409 CONFLICT si el análisis está incompleto
-    (ANALYSIS_INCOMPLETE) o si se intenta aprobar con poder inválido (POWER_INVALID).
+    (ANALYSIS_INCOMPLETE), si se intenta aprobar con poder inválido
+    (POWER_INVALID) o si el examen ya tiene decisión (DECISION_ALREADY_TAKEN).
     """
+    try:
+        with transaction.atomic():
+            # Bloqueo pesimista: serializa examinadores concurrentes del mismo
+            # examen; el pre-chequeo se evalúa con la fila ya bloqueada.
+            locked_exam = Exam.objects.select_for_update().get(pk=exam.pk)
+            if Decision.objects.filter(exam=locked_exam).exists():
+                raise business_conflict(
+                    "El examen ya tiene una decisión registrada.", "DECISION_ALREADY_TAKEN"
+                )
+            return _persist_decision(locked_exam, payload, user, request)
+    except IntegrityError as exc:
+        # SQLite ignora FOR UPDATE: la restricción UNIQUE es la que resuelve la
+        # carrera; en PostgreSQL el pre-chequeo bajo lock ya la habría evitado.
+        # Solo se traduce la violación de la restricción propia (no otras).
+        if "unique_decision_per_exam" not in str(exc).lower():
+            raise
+        raise business_conflict(
+            "El examen ya tiene una decisión registrada.", "DECISION_ALREADY_TAKEN"
+        ) from None
+
+
+def _persist_decision(
+    exam: Exam, payload: dict, user: "User", request: "Request"
+) -> dict[str, bool]:
+    """Cuerpo de la transacción: reglas 9/10, decisión, estado y auditoría."""
     power = _require_complete_analysis(exam)
 
     decision_key = str(payload.get("decision", "")).lower()

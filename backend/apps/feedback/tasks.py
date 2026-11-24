@@ -40,7 +40,7 @@ def check_pending_feedback() -> None:
         )
         return
 
-    job = create_retrain_job(
+    job, lock_token = create_retrain_job(
         trigger="AUTO_100",
         reason=f"Umbral de 100 feedback pendientes alcanzado ({pending})",
     )
@@ -52,10 +52,14 @@ def check_pending_feedback() -> None:
     try:
         from apps.admin_ops.tasks import retrain_model
 
-        retrain_model.delay(str(job.pk), "AUTO_100")
+        retrain_model.delay(str(job.pk), "AUTO_100", lock_token)
     except ImportError:
         logger.warning(
             "apps.admin_ops.tasks.retrain_model no está disponible; "
             "el job %s quedó encolado sin tarea Celery asociada.",
             job.pk,
         )
+        from apps.common.locks import release_lock
+
+        # Nadie consumirá el job: liberar el candado para no bloquear 2 h.
+        release_lock("retrain", lock_token)

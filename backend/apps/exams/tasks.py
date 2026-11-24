@@ -9,10 +9,15 @@ from django.utils import timezone
 from apps.ai_engine.registry import get_ai_engine
 from apps.audit.services import AuditAction, record_audit_event
 from apps.common.jobs import update_job
+from apps.common.locks import acquire_lock, release_lock
 from apps.distinctiveness.services import save_distinctiveness
 from apps.documents.services import run_power_validation
 from apps.exams.models import Exam, ExamStatus
-from apps.exams.services import build_engine_context, compute_ai_confidence
+from apps.exams.services import (
+    ANALYSIS_LOCK_TTL_SECONDS,
+    build_engine_context,
+    compute_ai_confidence,
+)
 from apps.interference.services import save_interferences
 from apps.niza.services import save_niza_validation
 
@@ -56,13 +61,28 @@ def _revert_exam_on_failure(exam_id: str) -> None:
     acks_late=True,
     name="apps.exams.tasks.run_analysis",
 )
-def run_analysis(self, exam_id: str, job_id: str) -> None:
+def run_analysis(self, exam_id: str, job_id: str, lock_token: str | None = None) -> None:
     """Ejecuta las 4 etapas del motor de IA y consolida el score del examen.
 
     Idempotente: re-ejecutar sobrescribe los resultados (los save_* de las
     apps de resultados hacen delete+bulk_create/update_or_create). Ante error,
     marca el job FAILED, revierte el estado y relanza para el reintento.
+
+    Candado lógico `analysis:{exam_id}` (SETNX TTL 600 s): cuando la invocación
+    proviene de `start_analysis` el token viaja en los argumentos (la web ya
+    adquirió el candado y transfiere la propiedad); una invocación directa
+    (batch o reenvío del worker con acks_late) lo adquiere aquí y, si otro
+    proceso lo posee, omite la ejecución en silencio (nunca duplica análisis).
     """
+    lock_name = f"analysis:{exam_id}"
+    if not lock_token:
+        lock_token = acquire_lock(lock_name, ANALYSIS_LOCK_TTL_SECONDS)
+        if lock_token is None:
+            logger.warning(
+                "Análisis duplicado para el examen %s: otro proceso lo ejecuta; se omite.",
+                exam_id,
+            )
+            return
     try:
         update_job(job_id, status="RUNNING", progress=5, stage="Cargando expediente")
         exam = (
@@ -137,3 +157,8 @@ def run_analysis(self, exam_id: str, job_id: str) -> None:
         update_job(job_id, status="FAILED", error=str(exc)[:300])
         _revert_exam_on_failure(exam_id)
         raise
+    finally:
+        # La tarea es la dueña final del candado del análisis: lo libera en
+        # éxito y en fallo (los reintentos lo readquieren); si el worker muere,
+        # el TTL de 600 s evita el candado huérfano.
+        release_lock(lock_name, lock_token)

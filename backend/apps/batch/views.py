@@ -1,4 +1,4 @@
-"""Vistas de batch: alta (multipart o JSON), estado por lote y listado."""
+"""Vistas de batch: alta (multipart o JSON, idempotente), estado y listado."""
 
 import os
 
@@ -14,16 +14,30 @@ from apps.batch.models import ALLOWED_EXTENSIONS, MAX_FILES, BatchJob
 from apps.batch.serializers import BatchStatusSerializer
 from apps.batch.services import create_batch
 from apps.common.exceptions import ApiError
+from apps.common.idempotency import (
+    idempotency_header_parameter,
+    idempotent,
+    replay_header_parameter,
+)
 from apps.common.permissions import IsExaminerOrAbove
 from apps.common.serializers import JobIdResponseSerializer
 
 
 class BatchUploadView(APIView):
-    """POST /batch -> {batchId} (201); acepta multipart o JSON {files: [...]}."""
+    """POST /batch -> {batchId} (201); acepta multipart o JSON {files: [...]}.
+
+    Idempotente: exige Idempotency-Key; el mismo lote reenviado por reintento
+    devuelve el mismo batchId (replay) sin duplicar archivos ni BatchJob.
+    """
 
     permission_classes = [IsAuthenticated, IsExaminerOrAbove]
 
-    @extend_schema(request=None, responses=JobIdResponseSerializer)
+    @extend_schema(
+        request=None,
+        responses={201: JobIdResponseSerializer},
+        parameters=[idempotency_header_parameter(required=True), replay_header_parameter()],
+    )
+    @idempotent(scope="batch", required=True)
     def post(self, request, *args, **kwargs) -> Response:
         """Valida cantidad y formatos, crea el lote y encola su procesamiento."""
         uploaded = request.FILES.getlist("files")
@@ -88,7 +102,12 @@ class BatchCollectionView(BatchUploadView):
     en otra vista); GET delega en BatchListView inicializado con `setup()`.
     """
 
-    @extend_schema(request=None, responses=JobIdResponseSerializer, operation_id="batch_upload")
+    @extend_schema(
+        request=None,
+        responses={201: JobIdResponseSerializer},
+        parameters=[idempotency_header_parameter(required=True), replay_header_parameter()],
+        operation_id="batch_upload",
+    )
     def post(self, request, *args, **kwargs) -> Response:
         """Delega en BatchUploadView (POST crea el lote)."""
         return BatchUploadView.post(self, request, *args, **kwargs)

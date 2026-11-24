@@ -1,4 +1,10 @@
-"""Pruebas de feedback: registro, conteo pendiente y re-entrenamiento AUTO_100."""
+"""Pruebas de feedback: registro (idempotente), conteo pendiente y AUTO_100.
+
+POST /feedback exige el header Idempotency-Key desde el hallazgo de
+idempotencia; cada POST de estos tests usa una clave nueva (uuid v4).
+"""
+
+import uuid
 
 import pytest
 
@@ -11,6 +17,11 @@ FEEDBACK_URL = "/api/v1/exams/{exam_id}/feedback"
 FEEDBACK_COUNT_URL = "/api/v1/exams/{exam_id}/feedback/count"
 
 
+def _idem_key() -> str:
+    """Clave Idempotency-Key nueva por llamada."""
+    return str(uuid.uuid4())
+
+
 def test_feedback_ok(examiner_client, analyzed_exam):
     """POST /feedback -> {ok:true}; crea feedback con snapshots y auditoría."""
     response = examiner_client.post(
@@ -21,6 +32,7 @@ def test_feedback_ok(examiner_client, analyzed_exam):
             "humanDecision": {"decision": "accept"},
         },
         format="json",
+        headers={"Idempotency-Key": _idem_key()},
     )
     assert response.status_code == 200
     assert response.json() == {"ok": True}
@@ -46,6 +58,7 @@ def test_feedback_sin_decision_previa_queda_huerfano(examiner_client, analyzed_e
             "humanDecision": {"decision": "reject"},
         },
         format="json",
+        headers={"Idempotency-Key": _idem_key()},
     )
     assert response.status_code == 200
     feedback = Feedback.objects.get(exam=analyzed_exam)
@@ -71,6 +84,7 @@ def test_feedback_vincula_ultima_decision(examiner_client, examiner_user, analyz
             "humanDecision": {"ok": True},
         },
         format="json",
+        headers={"Idempotency-Key": _idem_key()},
     )
     feedback = Feedback.objects.get(exam=analyzed_exam)
     assert feedback.decision is not None
@@ -83,6 +97,7 @@ def test_feedback_correct_justificacion_corta_400(examiner_client, analyzed_exam
         FEEDBACK_URL.format(exam_id=analyzed_exam.pk),
         {"decision": "correct", "justification": "corto", "aiOutput": {}, "humanDecision": {}},
         format="json",
+        headers={"Idempotency-Key": _idem_key()},
     )
     assert response.status_code == 400
     assert response.json()["code"] == "VALIDATION"
@@ -97,6 +112,7 @@ def test_count_refleja_pendientes(examiner_client, analyzed_exam):
         FEEDBACK_URL.format(exam_id=analyzed_exam.pk),
         {"decision": "accept", "aiOutput": {}, "humanDecision": {}},
         format="json",
+        headers={"Idempotency-Key": _idem_key()},
     )
     assert examiner_client.get(FEEDBACK_COUNT_URL.format(exam_id=analyzed_exam.pk)).json() == {
         "pendingFeedbackCount": 1

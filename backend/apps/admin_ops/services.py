@@ -4,17 +4,24 @@
 frontend (claves snake_case: el renderer las cameliza automáticamente). Los
 modelos de apps paralelas (exams/decisions/interference) se importan de forma
 diferida para no acoplar el arranque al orden de creación de las apps.
+
+Concurrencia (hallazgo doble trigger): el re-entrenamiento es GLOBAL (nunca
+dos en paralelo). Se protege con candado lógico SETNX `retrain` (TTL 2 h)
+adquirido en la creación del job y liberado por la tarea Celery al terminar,
+más una restricción parcial UNIQUE sobre status=RUNNING a nivel de BD.
 """
 
 import logging
 from datetime import date, datetime, time
 
+from django.db import transaction
 from django.db.models.functions import TruncMonth
 from django.utils import timezone
 
 from apps.admin_ops.models import RetrainJob, RetrainStatus
 from apps.common.exceptions import business_conflict
 from apps.common.jobs import register_job
+from apps.common.locks import acquire_lock, release_lock
 from apps.model_registry.models import ModelVersion
 
 logger = logging.getLogger("ocpi.admin_ops")
@@ -22,23 +29,42 @@ logger = logging.getLogger("ocpi.admin_ops")
 MONTHS_WINDOW = 6  # ventana de meses para la tasa de aceptación
 VERSIONS_WINDOW = 10  # últimas versiones en byVersion
 
+_RETRAIN_LOCK_NAME = "retrain"
+# Cubre un re-entrenamiento completo; si el worker muere, el TTL evita el
+# candado huérfano y el sistema acepta un nuevo disparo.
+RETRAIN_LOCK_TTL_SECONDS = 2 * 60 * 60
+
 _LOW_CONFIDENCE_THRESHOLD = 70
 _ACCEPTANCE_THRESHOLD = 70
 _LOW_CONFIDENCE_RATE_THRESHOLD = 30
 _INTERFERENCES_THRESHOLD = 3
 
 
-def create_retrain_job(trigger: str, reason: str = "") -> RetrainJob:
-    """Crea un RetrainJob PENDING y registra su job cache para /jobs/{jobId}.
+def create_retrain_job(trigger: str, reason: str = "") -> tuple[RetrainJob, str]:
+    """Crea un RetrainJob PENDING y su job cache; devuelve (job, token del candado).
 
     Lanza business_conflict (409, RETRAIN_IN_PROGRESS) si ya hay un
-    re-entrenamiento RUNNING: nunca debe haber dos a la vez.
+    re-entrenamiento en curso (candado tomado o job RUNNING): nunca debe haber
+    dos a la vez. El token del candado viaja a la tarea Celery, que lo libera
+    al terminar; el llamador solo lo libera si falla el despacho.
     """
-    if RetrainJob.objects.filter(status=RetrainStatus.RUNNING).exists():
+    lock_token = acquire_lock(_RETRAIN_LOCK_NAME, RETRAIN_LOCK_TTL_SECONDS)
+    if lock_token is None:
         raise business_conflict("Ya existe un re-entrenamiento en curso.", "RETRAIN_IN_PROGRESS")
-    job = RetrainJob.objects.create(trigger=trigger, reason=reason)
-    register_job(str(job.pk), stage="Re-entrenamiento")
-    return job
+    try:
+        with transaction.atomic():
+            # Red de seguridad si la cache se degradó (Redis caído): el
+            # chequeo RUNNING corre en la transacción de creación.
+            if RetrainJob.objects.filter(status=RetrainStatus.RUNNING).exists():
+                raise business_conflict(
+                    "Ya existe un re-entrenamiento en curso.", "RETRAIN_IN_PROGRESS"
+                )
+            job = RetrainJob.objects.create(trigger=trigger, reason=reason)
+        register_job(str(job.pk), stage="Re-entrenamiento")
+        return job, lock_token
+    except Exception:
+        release_lock(_RETRAIN_LOCK_NAME, lock_token)
+        raise
 
 
 def _acceptance_rate_by_month() -> list[dict]:

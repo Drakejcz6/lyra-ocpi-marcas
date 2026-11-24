@@ -7,7 +7,7 @@
  */
 import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from 'axios';
 import { ApiError } from '@/shared/api/api-error';
-import type { ApiClient } from '@/shared/api/api-client';
+import type { ApiClient, IdempotencyOptions } from '@/shared/api/api-client';
 import { clearTokens, getAccessToken, getRefreshToken, setTokens } from '@/shared/api/token-store';
 import { env } from '@/shared/config/env';
 import type {
@@ -192,12 +192,24 @@ export function createHttpApiClient(): ApiClient {
         const { data } = await http.patch<DraftDictamen>(`/exams/${id}/draft`, payload);
         return data;
       },
-      async decision(id: string, payload: DecisionPayload): Promise<{ ok: boolean }> {
-        const { data } = await http.post<{ ok: boolean }>(`/exams/${id}/decision`, payload);
+      async decision(
+        id: string,
+        payload: DecisionPayload,
+        options: IdempotencyOptions,
+      ): Promise<{ ok: boolean }> {
+        const { data } = await http.post<{ ok: boolean }>(`/exams/${id}/decision`, payload, {
+          headers: { 'Idempotency-Key': options.idempotencyKey },
+        });
         return data;
       },
-      async feedback(id: string, payload: FeedbackPayload): Promise<{ ok: boolean }> {
-        const { data } = await http.post<{ ok: boolean }>(`/exams/${id}/feedback`, payload);
+      async feedback(
+        id: string,
+        payload: FeedbackPayload,
+        options: IdempotencyOptions,
+      ): Promise<{ ok: boolean }> {
+        const { data } = await http.post<{ ok: boolean }>(`/exams/${id}/feedback`, payload, {
+          headers: { 'Idempotency-Key': options.idempotencyKey },
+        });
         return data;
       },
       async audit(id: string): Promise<AuditEvent[]> {
@@ -226,9 +238,11 @@ export function createHttpApiClient(): ApiClient {
     },
 
     batch: {
-      async upload(fileNames: string[]): Promise<{ batchId: string }> {
+      async upload(fileNames: string[], options: IdempotencyOptions): Promise<{ batchId: string }> {
         // TODO(backend): enviar multipart/form-data con los archivos reales.
-        const { data } = await http.post<{ batchId: string }>('/batch', { files: fileNames });
+        const { data } = await http.post<{ batchId: string }>('/batch', { files: fileNames }, {
+          headers: { 'Idempotency-Key': options.idempotencyKey },
+        });
         return data;
       },
       async status(batchId: string): Promise<BatchStatus> {

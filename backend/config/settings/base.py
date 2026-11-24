@@ -219,6 +219,12 @@ if REDIS_URL:
 else:
     CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
 
+# --------------------------------------------------------- idempotencia ----
+# Claves Idempotency-Key para los POST críticos (apps/common/idempotency.py).
+# TTL de 24 h: reintentos de red legítimos ocurren en segundos/minutos.
+IDEMPOTENCY_ENABLED = env.bool("IDEMPOTENCY_ENABLED", default=True)
+IDEMPOTENCY_TTL_SECONDS = env.int("IDEMPOTENCY_TTL_SECONDS", default=60 * 60 * 24)
+
 # ------------------------------------------------------------------- Celery --
 CELERY_BROKER_URL = REDIS_URL or "memory://"
 CELERY_TASK_ALWAYS_EAGER = env.bool("CELERY_TASK_ALWAYS_EAGER", default=False)

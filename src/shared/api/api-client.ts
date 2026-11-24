@@ -37,6 +37,20 @@ import type {
  * Los componentes NUNCA consumen Axios ni endpoints directamente:
  * siempre pasan por hooks (TanStack Query) que usan esta interfaz.
  */
+
+/**
+ * Opciones de idempotencia para POST críticos (hallazgo de reintentos).
+ *
+ * El backend exige el header `Idempotency-Key` (UUID v4) en POST /decision,
+ * /feedback y /batch; un reintento de red con la MISMA clave devuelve la
+ * respuesta original (X-Idempotent-Replay: true) sin duplicar la operación.
+ * La clave se genera con crypto.randomUUID() en CADA intento de envío del
+ * usuario (no por reintento del transport).
+ */
+export interface IdempotencyOptions {
+  idempotencyKey: string;
+}
+
 export interface ApiClient {
   auth: {
     login(payload: LoginPayload): Promise<LoginResponse>;
@@ -58,9 +72,9 @@ export interface ApiClient {
     generateDraft(id: string): Promise<DraftDictamen>;
     updateDraft(id: string, payload: DraftUpdatePayload): Promise<DraftDictamen>;
     /** Human-in-the-loop: aceptar / corregir / rechazar la recomendación. */
-    decision(id: string, payload: DecisionPayload): Promise<{ ok: boolean }>;
+    decision(id: string, payload: DecisionPayload, options: IdempotencyOptions): Promise<{ ok: boolean }>;
     /** Retroalimentación para re-entrenamiento con aprendizaje activo. */
-    feedback(id: string, payload: FeedbackPayload): Promise<{ ok: boolean }>;
+    feedback(id: string, payload: FeedbackPayload, options: IdempotencyOptions): Promise<{ ok: boolean }>;
     audit(id: string): Promise<AuditEvent[]>;
   };
   dashboard: {
@@ -70,7 +84,7 @@ export interface ApiClient {
     search(q: string): Promise<NizaGlossaryItem[]>;
   };
   batch: {
-    upload(fileNames: string[]): Promise<{ batchId: string }>;
+    upload(fileNames: string[], options: IdempotencyOptions): Promise<{ batchId: string }>;
     status(batchId: string): Promise<BatchStatus>;
     list(): Promise<BatchStatus[]>;
   };

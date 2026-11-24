@@ -7,13 +7,17 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { getApiClient } from '@/shared/api';
+import { newIdempotencyKey } from '@/shared/api/idempotency';
 import { queryKeys } from '@/shared/api/query-keys';
 import { normalizeError } from '@/shared/api/api-error';
 
 export function useBatchUpload() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (fileNames: string[]) => getApiClient().batch.upload(fileNames),
+    // Clave nueva POR submit: reenviar el mismo lote por reintento devuelve el
+    // mismo batchId (replay) sin duplicar archivos ni BatchJob.
+    mutationFn: (fileNames: string[]) =>
+      getApiClient().batch.upload(fileNames, { idempotencyKey: newIdempotencyKey() }),
     onSuccess: (data) => {
       toast.info('Lote encolado. El procesamiento avanza automáticamente.');
       void queryClient.invalidateQueries({ queryKey: queryKeys.batch.list });

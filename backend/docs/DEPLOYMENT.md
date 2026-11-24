@@ -34,6 +34,9 @@ Servicios: `web` (gunicorn 3 workers), `worker` (celery, concurrency 2),
       `SECURE_SSL_REDIRECT` (prod).
 - [x] Cabecera `X-Forwarded-Proto` confiable solo tras el proxy (`SECURE_PROXY_SSL_HEADER`).
 - [x] Sin secretos en código: todo por entorno; `.env` fuera del repo.
+- [x] Idempotencia de escritura: `Idempotency-Key` obligatoria en `POST /decision`,
+      `/feedback` y `/batch` (opcional en `/analysis`, `/retrain`, `/rollback`);
+      respuestas 2xx cacheadas 24 h y reenvíos marcados con `X-Idempotent-Replay`.
 - [ ] Rotación periódica de `SECRET_KEY`/`PII_ENCRYPTION_KEY` (procedimiento institucional).
 
 ## 4. Operación
@@ -46,6 +49,32 @@ Servicios: `web` (gunicorn 3 workers), `worker` (celery, concurrency 2),
 | Restaurar | `docker compose exec -T db psql -U ocpi ocpi < backup.sql` |
 | Logs | `docker compose logs -f web worker beat` |
 | Cola/reintentos | tareas con `autoretry_for` + backoff; monitorear `celery` via flower opcional |
+
+### 4.1 Redis: persistencia obligatoria (AOF) y plan de contingencia
+
+Redis es broker de Celery, caché de jobs/dashboard y **almacén de idempotencia
+y candados** (`apps/common/idempotency.py`, `apps/common/locks.py`). Por eso:
+
+- **Configuración mínima en producción**: `appendonly yes` (`--appendonly yes`
+  en el servicio `redis` de docker-compose o `appendonly yes` + `appendfsync
+  everysec` en redis.conf). Sin AOF, un reinicio de Redis pierde:
+  - las claves de idempotencia → un reintento de red posterior al reinicio
+    podría duplicar una decisión/feedback/lote ya ejecutado (trade-off
+    documentado y aceptado solo como último recurso);
+  - los candados lógicos de análisis/re-entrenamiento (se auto-expiran por TTL:
+    600 s por análisis, 2 h para retrain) y el estado de jobs del frontend.
+- **Advertencia operativa**: vaciar Redis (`FLUSHALL`, `redis-cli --scan
+  --pattern 'ocpi:idempotency:*' | xargs redis-cli del`) invalida toda la
+  garantía de no-duplicación retroactiva; hacerse solo en ventanas de
+  mantenimiento y documentando la operación.
+- **Contingencia si Redis cae**: el backend degrada controlado — las
+  operaciones se ejecutan sin idempotencia ni candados y se registran warnings
+  `Cache no disponible...` (los endpoints siguen respondiendo, nunca con 500).
+  La restricción UNIQUE de BD (`unique_decision_per_exam`,
+  `unique_retrainjob_single_running`) sigue protegiendo los invariantes duros
+  aunque Redis esté fuera de servicio.
+- **TTL por defecto**: `IDEMPOTENCY_TTL_SECONDS=86400` (24 h) configurable por
+  entorno; `IDEMPOTENCY_ENABLED=false` apaga la capa en emergencias.
 
 ## 5. Monitoreo
 

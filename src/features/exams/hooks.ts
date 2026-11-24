@@ -7,6 +7,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { getApiClient } from '@/shared/api';
+import { newIdempotencyKey } from '@/shared/api/idempotency';
 import { queryKeys } from '@/shared/api/query-keys';
 import { ApiError, normalizeError } from '@/shared/api/api-error';
 import type {
@@ -161,7 +162,10 @@ export function useUpdateDraft(examId: string) {
 export function useDecision(examId: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (payload: DecisionPayload) => getApiClient().exams.decision(examId, payload),
+    // Clave nueva POR submit: los reintentos de red reutilizan la misma clave
+    // y el backend responde replay sin duplicar la decisión.
+    mutationFn: (payload: DecisionPayload) =>
+      getApiClient().exams.decision(examId, payload, { idempotencyKey: newIdempotencyKey() }),
     onSuccess: (_data, payload) => {
       invalidateExam(queryClient, examId);
       const messages: Record<DecisionPayload['decision'], string> = {
@@ -179,7 +183,10 @@ export function useDecision(examId: string) {
 export function useFeedback(examId: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (payload: FeedbackPayload) => getApiClient().exams.feedback(examId, payload),
+    // Clave nueva POR submit: el doble submit por reintento no contamina el
+    // aprendizaje activo con feedback duplicado.
+    mutationFn: (payload: FeedbackPayload) =>
+      getApiClient().exams.feedback(examId, payload, { idempotencyKey: newIdempotencyKey() }),
     onSuccess: () => {
       toast.success('Retroalimentación enviada al pipeline de aprendizaje activo.');
       void queryClient.invalidateQueries({ queryKey: queryKeys.exams.audit(examId) });

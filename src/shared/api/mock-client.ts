@@ -7,7 +7,7 @@
  */
 import { ApiError } from '@/shared/api/api-error';
 import { EXAMS_SEED, GLOSSARY_SEED, MOCK_CREDENTIALS, NIZA_CLASS_DESCRIPTIONS, USERS_SEED } from '@/shared/api/mock-data';
-import type { ApiClient } from '@/shared/api/api-client';
+import type { ApiClient, IdempotencyOptions } from '@/shared/api/api-client';
 import type {
   Applicant,
   AuditAction,
@@ -759,7 +759,7 @@ export const mockClient: ApiClient = {
       return { ...updated };
     },
 
-    async decision(id: string, payload: DecisionPayload): Promise<{ ok: boolean }> {
+    async decision(id: string, payload: DecisionPayload, _options: IdempotencyOptions): Promise<{ ok: boolean }> {
       await delay(300, 600);
       requireAuth();
       const exam = findExam(id);
@@ -782,7 +782,7 @@ export const mockClient: ApiClient = {
       return { ok: true };
     },
 
-    async feedback(id: string, payload: FeedbackPayload): Promise<{ ok: boolean }> {
+    async feedback(id: string, payload: FeedbackPayload, _options: IdempotencyOptions): Promise<{ ok: boolean }> {
       await delay(200, 450);
       requireAuth();
       addAudit(
@@ -831,7 +831,7 @@ export const mockClient: ApiClient = {
   },
 
   batch: {
-    async upload(fileNames: string[]): Promise<{ batchId: string }> {
+    async upload(fileNames: string[], _options: IdempotencyOptions): Promise<{ batchId: string }> {
       await delay(400, 700);
       requireAuth();
       if (fileNames.length === 0) throw new ApiError('VALIDATION', 'Debe seleccionar al menos un documento.', 422);

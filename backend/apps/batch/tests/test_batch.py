@@ -1,4 +1,8 @@
-"""Pruebas del procesamiento por lotes: JSON, multipart, límite y estado."""
+"""Pruebas del procesamiento por lotes: JSON, multipart, límite, estado e idempotencia.
+
+POST /batch exige el header Idempotency-Key desde el hallazgo de idempotencia;
+cada POST de estos tests usa una clave nueva (uuid v4).
+"""
 
 import uuid
 
@@ -10,10 +14,20 @@ pytestmark = pytest.mark.django_db
 BATCH_URL = "/api/v1/batch"
 
 
+def _idem_key() -> str:
+    """Clave Idempotency-Key nueva por llamada."""
+    return str(uuid.uuid4())
+
+
 def test_post_json_tres_archivos_completa(examiner_client, examiner_user):
     """POST /batch JSON {files:[3]} -> 201 {batchId}; EAGER deja el lote COMPLETED."""
     files = ["solicitud-cafe.pdf", "solicitud-agua.png", "solicitud-ron.jpg"]
-    response = examiner_client.post(BATCH_URL, {"files": files}, format="json")
+    response = examiner_client.post(
+        BATCH_URL,
+        {"files": files},
+        format="json",
+        headers={"Idempotency-Key": _idem_key()},
+    )
     assert response.status_code == 201
     body = response.json()
     assert set(body) == {"batchId"}
@@ -43,20 +57,35 @@ def test_post_json_tres_archivos_completa(examiner_client, examiner_user):
 def test_post_once_filas_400(examiner_client):
     """11 archivos superan el máximo de 10 -> 400 VALIDATION."""
     files = [f"doc{i}.pdf" for i in range(11)]
-    response = examiner_client.post(BATCH_URL, {"files": files}, format="json")
+    response = examiner_client.post(
+        BATCH_URL,
+        {"files": files},
+        format="json",
+        headers={"Idempotency-Key": _idem_key()},
+    )
     assert response.status_code == 400
     assert response.json()["code"] == "VALIDATION"
 
 
 def test_post_vacio_400(examiner_client):
     """0 archivos -> 400 VALIDATION."""
-    response = examiner_client.post(BATCH_URL, {"files": []}, format="json")
+    response = examiner_client.post(
+        BATCH_URL,
+        {"files": []},
+        format="json",
+        headers={"Idempotency-Key": _idem_key()},
+    )
     assert response.status_code == 400
 
 
 def test_post_formato_no_permitido_400(examiner_client):
     """Extensión fuera de PDF/PNG/JPG -> 400 VALIDATION con mensaje."""
-    response = examiner_client.post(BATCH_URL, {"files": ["documento.docx"]}, format="json")
+    response = examiner_client.post(
+        BATCH_URL,
+        {"files": ["documento.docx"]},
+        format="json",
+        headers={"Idempotency-Key": _idem_key()},
+    )
     assert response.status_code == 400
     assert response.json()["code"] == "VALIDATION"
     assert "docx" in response.json()["message"]
@@ -68,7 +97,12 @@ def test_post_multipart(examiner_client):
         SimpleUploadedFile("marca-a.pdf", b"%PDF-1.4 contenido", content_type="application/pdf"),
         SimpleUploadedFile("marca-b.png", b"\x89PNG data", content_type="image/png"),
     ]
-    response = examiner_client.post(BATCH_URL, {"files": uploads}, format="multipart")
+    response = examiner_client.post(
+        BATCH_URL,
+        {"files": uploads},
+        format="multipart",
+        headers={"Idempotency-Key": _idem_key()},
+    )
     assert response.status_code == 201
     batch_id = response.json()["batchId"]
     batch = examiner_client.get(f"{BATCH_URL}/{batch_id}").json()
@@ -79,8 +113,18 @@ def test_post_multipart(examiner_client):
 
 def test_lista_lotes(examiner_client):
     """GET /batch -> BatchStatus[] ordenado por createdAt desc."""
-    examiner_client.post(BATCH_URL, {"files": ["uno.pdf"]}, format="json")
-    examiner_client.post(BATCH_URL, {"files": ["dos.pdf"]}, format="json")
+    examiner_client.post(
+        BATCH_URL,
+        {"files": ["uno.pdf"]},
+        format="json",
+        headers={"Idempotency-Key": _idem_key()},
+    )
+    examiner_client.post(
+        BATCH_URL,
+        {"files": ["dos.pdf"]},
+        format="json",
+        headers={"Idempotency-Key": _idem_key()},
+    )
     response = examiner_client.get(BATCH_URL)
     assert response.status_code == 200
     body = response.json()
@@ -104,9 +148,12 @@ def test_batch_procesamiento_idempotente(examiner_client):
     from apps.batch.tasks import process_batch
     from apps.exams.models import Exam
 
-    batch_id = examiner_client.post(BATCH_URL, {"files": ["a.pdf", "b.pdf"]}, format="json").json()[
-        "batchId"
-    ]
+    batch_id = examiner_client.post(
+        BATCH_URL,
+        {"files": ["a.pdf", "b.pdf"]},
+        format="json",
+        headers={"Idempotency-Key": _idem_key()},
+    ).json()["batchId"]
     total_antes = Exam.objects.count()
     process_batch(str(batch_id))  # re-ejecución directa
     assert Exam.objects.count() == total_antes

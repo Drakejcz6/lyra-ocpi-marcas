@@ -11,6 +11,11 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.common.idempotency import (
+    idempotency_header_parameter,
+    idempotent,
+    replay_header_parameter,
+)
 from apps.common.pagination import DefaultPagination
 from apps.common.serializers import JobIdResponseSerializer
 from apps.exams import services
@@ -56,12 +61,21 @@ class ExamDetailView(RetrieveAPIView):
         return exam
 
 
-@extend_schema(request=None, responses=JobIdResponseSerializer)
+@extend_schema(
+    request=None,
+    responses={200: JobIdResponseSerializer},
+    parameters=[idempotency_header_parameter(required=False), replay_header_parameter()],
+)
 class StartAnalysisView(APIView):
-    """POST /api/v1/exams/{id}/analysis -> {jobId} (job asíncrono del análisis)."""
+    """POST /api/v1/exams/{id}/analysis -> {jobId} (job asíncrono del análisis).
+
+    Idempotente con header opcional: si el cliente envía Idempotency-Key, un
+    reintento idéntico devuelve el mismo jobId (X-Idempotent-Replay: true).
+    """
 
     permission_classes = [IsAuthenticated]
 
+    @idempotent(scope="analysis", required=False)
     def post(self, request: Request, exam_id: str) -> Response:
         exam = get_object_or_404(visible_to(request.user), pk=exam_id)
         job_id = services.start_analysis(exam, request.user, request)

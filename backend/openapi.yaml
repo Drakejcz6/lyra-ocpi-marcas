@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: OCPI - API de Examen Sustantivo de Marcas
-  version: 1.0.0
+  version: 1.2.0
   description: API REST del sistema híbrido de IA para el examen sustantivo de marcas
     de la Oficina Cubana de la Propiedad Industrial (OCPI).
 paths:
@@ -13,13 +13,13 @@ paths:
       - name: page
         required: false
         in: query
-        description: A page number within the paginated result set.
+        description: Un número de página dentro del conjunto de resultados paginado.
         schema:
           type: integer
       - name: pageSize
         required: false
         in: query
-        description: Number of results to return per page.
+        description: Número de resultados a devolver por página.
         schema:
           type: integer
       tags:
@@ -55,6 +55,15 @@ paths:
       operationId: admin_model_versions_rollback_create
       description: Ejecuta el rollback con las reglas de negocio y devuelve la versión.
       parameters:
+      - in: header
+        name: Idempotency-Key
+        schema:
+          type: string
+          format: uuid
+        description: 'UUID v4 generado por el cliente para CADA intento de envío.
+          Un reintento con la misma clave y el mismo cuerpo devuelve la respuesta
+          original (X-Idempotent-Replay: true); la misma clave con un cuerpo distinto
+          devuelve 409 IDEMPOTENCY_CONFLICT.'
       - in: path
         name: version_id
         schema:
@@ -67,6 +76,12 @@ paths:
       - jwtAuth: []
       responses:
         '200':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
           content:
             application/json:
               schema:
@@ -91,6 +106,16 @@ paths:
     post:
       operationId: admin_retrain_create
       description: Crea el job, encola la tarea Celery y devuelve su identificador.
+      parameters:
+      - in: header
+        name: Idempotency-Key
+        schema:
+          type: string
+          format: uuid
+        description: 'UUID v4 generado por el cliente para CADA intento de envío.
+          Un reintento con la misma clave y el mismo cuerpo devuelve la respuesta
+          original (X-Idempotent-Replay: true); la misma clave con un cuerpo distinto
+          devuelve 409 IDEMPOTENCY_CONFLICT.'
       tags:
       - admin
       requestBody:
@@ -108,6 +133,12 @@ paths:
       - jwtAuth: []
       responses:
         '200':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
           content:
             application/json:
               schema:
@@ -211,12 +242,29 @@ paths:
     post:
       operationId: batch_upload
       description: Delega en BatchUploadView (POST crea el lote).
+      parameters:
+      - in: header
+        name: Idempotency-Key
+        schema:
+          type: string
+          format: uuid
+        description: 'UUID v4 generado por el cliente para CADA intento de envío.
+          Un reintento con la misma clave y el mismo cuerpo devuelve la respuesta
+          original (X-Idempotent-Replay: true); la misma clave con un cuerpo distinto
+          devuelve 409 IDEMPOTENCY_CONFLICT.'
+        required: true
       tags:
       - batch
       security:
       - jwtAuth: []
       responses:
-        '200':
+        '201':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
           content:
             application/json:
               schema:
@@ -294,13 +342,13 @@ paths:
       - name: page
         required: false
         in: query
-        description: A page number within the paginated result set.
+        description: Un número de página dentro del conjunto de resultados paginado.
         schema:
           type: integer
       - name: pageSize
         required: false
         in: query
-        description: Number of results to return per page.
+        description: Número de resultados a devolver por página.
         schema:
           type: integer
       - in: query
@@ -367,9 +415,21 @@ paths:
   /api/v1/exams/{exam_id}/analysis:
     post:
       operationId: exams_analysis_create
-      description: POST /api/v1/exams/{id}/analysis -> {jobId} (job asíncrono del
-        análisis).
+      description: |-
+        POST /api/v1/exams/{id}/analysis -> {jobId} (job asíncrono del análisis).
+
+        Idempotente con header opcional: si el cliente envía Idempotency-Key, un
+        reintento idéntico devuelve el mismo jobId (X-Idempotent-Replay: true).
       parameters:
+      - in: header
+        name: Idempotency-Key
+        schema:
+          type: string
+          format: uuid
+        description: 'UUID v4 generado por el cliente para CADA intento de envío.
+          Un reintento con la misma clave y el mismo cuerpo devuelve la respuesta
+          original (X-Idempotent-Replay: true); la misma clave con un cuerpo distinto
+          devuelve 409 IDEMPOTENCY_CONFLICT.'
       - in: path
         name: exam_id
         schema:
@@ -382,6 +442,12 @@ paths:
       - jwtAuth: []
       responses:
         '200':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
           content:
             application/json:
               schema:
@@ -414,8 +480,23 @@ paths:
   /api/v1/exams/{exam_id}/decision:
     post:
       operationId: exams_decision_create
-      description: 'POST /api/v1/exams/{exam_id}/decision -> {ok: true}.'
+      description: |-
+        POST /api/v1/exams/{exam_id}/decision -> {ok: true}.
+
+        Idempotente: exige el header Idempotency-Key (UUID v4); un reintento con
+        la misma clave y cuerpo devuelve la respuesta original (replay) y la misma
+        clave con un cuerpo distinto devuelve 409 IDEMPOTENCY_CONFLICT.
       parameters:
+      - in: header
+        name: Idempotency-Key
+        schema:
+          type: string
+          format: uuid
+        description: 'UUID v4 generado por el cliente para CADA intento de envío.
+          Un reintento con la misma clave y el mismo cuerpo devuelve la respuesta
+          original (X-Idempotent-Replay: true); la misma clave con un cuerpo distinto
+          devuelve 409 IDEMPOTENCY_CONFLICT.'
+        required: true
       - in: path
         name: exam_id
         schema:
@@ -440,6 +521,12 @@ paths:
       - jwtAuth: []
       responses:
         '200':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
           content:
             application/json:
               schema:
@@ -577,8 +664,22 @@ paths:
   /api/v1/exams/{exam_id}/feedback:
     post:
       operationId: exams_feedback_create
-      description: 'POST /api/v1/exams/{exam_id}/feedback -> {ok: true}.'
+      description: |-
+        POST /api/v1/exams/{exam_id}/feedback -> {ok: true}.
+
+        Idempotente: exige Idempotency-Key; un doble submit por reintento de red
+        responde replay y no contamina el aprendizaje activo con duplicados.
       parameters:
+      - in: header
+        name: Idempotency-Key
+        schema:
+          type: string
+          format: uuid
+        description: 'UUID v4 generado por el cliente para CADA intento de envío.
+          Un reintento con la misma clave y el mismo cuerpo devuelve la respuesta
+          original (X-Idempotent-Replay: true); la misma clave con un cuerpo distinto
+          devuelve 409 IDEMPOTENCY_CONFLICT.'
+        required: true
       - in: path
         name: exam_id
         schema:
@@ -603,6 +704,12 @@ paths:
       - jwtAuth: []
       responses:
         '200':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
           content:
             application/json:
               schema:
@@ -759,13 +866,13 @@ paths:
       - name: page
         required: false
         in: query
-        description: A page number within the paginated result set.
+        description: Un número de página dentro del conjunto de resultados paginado.
         schema:
           type: integer
       - name: pageSize
         required: false
         in: query
-        description: Number of results to return per page.
+        description: Número de resultados a devolver por página.
         schema:
           type: integer
       tags:
@@ -815,7 +922,7 @@ paths:
         schema:
           type: string
           format: uuid
-        description: A UUID string identifying this usuario.
+        description: Un Cadena UUID que identifique este usuario.
         required: true
       tags:
       - users
@@ -837,7 +944,7 @@ paths:
         schema:
           type: string
           format: uuid
-        description: A UUID string identifying this usuario.
+        description: Un Cadena UUID que identifique este usuario.
         required: true
       tags:
       - users
@@ -871,7 +978,7 @@ paths:
         schema:
           type: string
           format: uuid
-        description: A UUID string identifying this usuario.
+        description: Un Cadena UUID que identifique este usuario.
         required: true
       tags:
       - users
@@ -904,7 +1011,7 @@ paths:
         schema:
           type: string
           format: uuid
-        description: A UUID string identifying this usuario.
+        description: Un Cadena UUID que identifique este usuario.
         required: true
       tags:
       - users
@@ -1900,8 +2007,9 @@ components:
         username:
           type: string
           minLength: 1
-          description: Required. 150 characters or fewer. Letters, digits and @/./+/-/_
-            only.
+          title: Nombre de usuario
+          description: 'Requerido. 150 carácteres como máximo. Únicamente letras,
+            dígitos y @/./+/-/_ '
           pattern: ^[\w.@+-]+$
           maxLength: 150
         first_name:
@@ -2110,8 +2218,9 @@ components:
         username:
           type: string
           readOnly: true
-          description: Required. 150 characters or fewer. Letters, digits and @/./+/-/_
-            only.
+          title: Nombre de usuario
+          description: 'Requerido. 150 carácteres como máximo. Únicamente letras,
+            dígitos y @/./+/-/_ '
         firstName:
           type: string
         lastName:
@@ -2157,8 +2266,9 @@ components:
       properties:
         username:
           type: string
-          description: Required. 150 characters or fewer. Letters, digits and @/./+/-/_
-            only.
+          title: Nombre de usuario
+          description: 'Requerido. 150 carácteres como máximo. Únicamente letras,
+            dígitos y @/./+/-/_ '
           pattern: ^[\w.@+-]+$
           maxLength: 150
         first_name:
@@ -2196,8 +2306,9 @@ components:
         username:
           type: string
           minLength: 1
-          description: Required. 150 characters or fewer. Letters, digits and @/./+/-/_
-            only.
+          title: Nombre de usuario
+          description: 'Requerido. 150 carácteres como máximo. Únicamente letras,
+            dígitos y @/./+/-/_ '
           pattern: ^[\w.@+-]+$
           maxLength: 150
         first_name:

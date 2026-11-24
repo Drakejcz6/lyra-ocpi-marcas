@@ -5,6 +5,7 @@ El estado visible en el frontend (/admin/retrain) proviene del job cache
 """
 
 from django.db import models
+from django.db.models import Q
 
 from apps.common.models import TimeStampedModel, UUIDModel
 
@@ -55,6 +56,17 @@ class RetrainJob(UUIDModel, TimeStampedModel):
 
     class Meta:
         ordering = ["-created_at"]
+        constraints = [
+            # Regla dura de BD: nunca dos re-entrenamientos RUNNING a la vez
+            # (hallazgo doble trigger). El candado Redis `retrain` es la primera
+            # línea; esta restricción parcial es el backstop transaccional que
+            # serializa la transición PENDING -> RUNNING entre workers.
+            models.UniqueConstraint(
+                fields=["status"],
+                condition=Q(status=RetrainStatus.RUNNING),
+                name="unique_retrainjob_single_running",
+            ),
+        ]
 
     def __str__(self) -> str:
         return f"Retrain {self.pk[:8]} ({self.trigger}/{self.status})"

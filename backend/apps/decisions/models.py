@@ -59,6 +59,13 @@ class Decision(UUIDModel):
                 condition=~Q(decision__in=[DecisionType.CORRECT, DecisionType.REJECT])
                 | Q(justification__length__gte=20),
             ),
+            # Un examen admite UNA sola decisión: dos examinadores simultáneos
+            # nunca pueden generar dos Decisiones (hallazgo de lost updates).
+            # El service traduce IntegrityError -> 409 DECISION_ALREADY_TAKEN.
+            models.UniqueConstraint(
+                fields=["exam"],
+                name="unique_decision_per_exam",
+            ),
         ]
 
     def __str__(self) -> str:

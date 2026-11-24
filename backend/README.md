@@ -150,7 +150,47 @@ GET /api/v1/dashboard/summary        (IsAuthenticated + IsExaminerOrAbove)
   `DashboardNizaClassPoint`) y en el tipo TS `src/shared/types/dashboard.ts`
   del frontend (listo para el hook `useDashboardSummary`).
 
-## 7. Conexión con el frontend (Next.js ya construido)
+## 7. Concurrencia e idempotencia (hallazgo de revisión cerrado)
+
+Reintentos de red y doble submit no duplican operaciones ni pierden decisiones:
+cada endpoint crítico combina un mecanismo de base de datos (bloqueo pesimista
+de fila) con un mecanismo de Redis (Idempotency-Key / candados SETNX), y toda
+transición relevante audita en la misma transacción atómica.
+
+| Endpoint | Mecanismo de concurrencia | Mecanismo de idempotencia | Errores esperados |
+|---|---|---|---|
+| `POST /exams/{id}/decision` | `transaction.atomic` + `select_for_update` sobre `Exam` + `UniqueConstraint unique_decision_per_exam` | Header **obligatorio** (`required=True`) | 400 `IDEMPOTENCY_KEY_REQUIRED`; 409 `IDEMPOTENCY_CONFLICT`; 409 `DECISION_ALREADY_TAKEN` |
+| `POST /exams/{id}/feedback` | `transaction.atomic` + `select_for_update` sobre `Exam` | Header **obligatorio** | 400 `IDEMPOTENCY_KEY_REQUIRED`; 409 `IDEMPOTENCY_CONFLICT` |
+| `POST /exams/{id}/analysis` | Candado SETNX `analysis:{exam_id}` (TTL 600 s) + `select_for_update` y re-chequeo de estado bajo lock | Header opcional (se honra si viaja) | 409 `ANALYSIS_IN_PROGRESS` |
+| `POST /batch` | Worker reclama el lote con `select_for_update` (transición PROCESSING) | Header **obligatorio** | 400 `IDEMPOTENCY_KEY_REQUIRED`; 409 `IDEMPOTENCY_CONFLICT` |
+| `POST /admin/model-versions/{id}/rollback` | `select_for_update` sobre versión objetivo + ACTIVE (orden fijo anti-deadlock) + restricción parcial `unique_active_model_version` | Header opcional | 409 `ALREADY_ACTIVE`; 409 `F1_DEGRADATION`; 409 `ROLLBACK_IN_PROGRESS` |
+| `POST /admin/retrain` | Candado SETNX global `retrain` (TTL 2 h) + restricción parcial `unique_retrainjob_single_running` | Header opcional | 409 `RETRAIN_IN_PROGRESS` |
+
+Cómo funciona la capa de idempotencia (`apps/common/idempotency.py`):
+
+- El frontend genera un **UUID v4 por envío** (no por reintento de red) y lo
+  manda en el header `Idempotency-Key` (`crypto.randomUUID()`; fallback RFC
+  4122 para navegadores viejos). Los reintentos del transport reutilizan la
+  misma clave.
+- El backend guarda SHA-256 de `(scope, user_id, cuerpo canónico)` + la
+  respuesta 2xx en Redis bajo `idempotency:{scope}:{key}` durante
+  `IDEMPOTENCY_TTL_SECONDS` (default 86400).
+- Misma clave + mismo cuerpo → **replay** de la respuesta original con el
+  header `X-Idempotent-Replay: true` (sin re-ejecutar negocio).
+- Misma clave + cuerpo distinto (o clave de otro usuario) → 409
+  `IDEMPOTENCY_CONFLICT`.
+- Clave ausente en los tres endpoints que la exigen → 400
+  `IDEMPOTENCY_KEY_REQUIRED`.
+- Redis caído → la operación se ejecuta sin idempotencia y se registra un
+  warning (degradación controlada; nunca un 500 al cliente).
+- Interruptor de emergencia: `IDEMPOTENCY_ENABLED=false` (env).
+
+Los candados (`apps/common/locks.py`) son SETNX con TTL vía `cache.add`; si el
+proceso dueño muere, el TTL libera el candado sin intervención manual. La suite
+de concurrencia (threads + barrier, 22 tests en 5 archivos) corre verde de
+forma estable (≥55 ejecuciones consecutivas en el entorno de pruebas).
+
+## 8. Conexión con el frontend (Next.js ya construido)
 
 El frontend tiene el mismo contrato; para pasar de mocks a Django real **sin tocar
 componentes**:
@@ -173,7 +213,7 @@ NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
   `shared/types/dashboard.ts` — migrarlo es solo añadir `useDashboardSummary`
   y apuntar `dashboard.metrics()` a `GET /dashboard/summary` (sin tocar componentes).
 
-## 8. Reglas de negocio (backend, no solo UI)
+## 9. Reglas de negocio (backend, no solo UI)
 
 | # | Regla | Implementación | Tests |
 |---|---|---|---|
@@ -188,13 +228,13 @@ NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
 | 9 | Sin decisión si el análisis no está completo (409 `ANALYSIS_INCOMPLETE`) | `decisions.services` | `test_decisions` |
 | 10 | Sin dictamen aprobatorio si el poder es inválido (409 `POWER_INVALID`) | `decisions.services` + `dictamen.services.export_pdf` | `test_decisions`, `test_dictamen` |
 
-## 9. Integrar el modelo de IA real
+## 10. Integrar el modelo de IA real
 
 `AI_ENGINE_CLASS` apunta a cualquier clase que implemente
 `apps.ai_engine.interfaces.AIEngine` (5 métodos + DTOs). Guía completa para el
 equipo de ML: **docs/REAL_AI_ENGINE.md**. No se toca DRF.
 
-## 10. OpenAPI
+## 11. OpenAPI
 
 ```bash
 python manage.py spectacular --validate               # gate CI
@@ -206,21 +246,21 @@ npx @redocly/cli lint openapi.yaml                    # opcional
 `openapi.yaml` (OAS **3.1.0**, seguridad `jwtAuth`) está versionado en el repo
 como fuente de verdad del contrato compartido con el frontend.
 
-## 11. Comandos de gestión
+## 12. Comandos de gestión
 
 | Comando | Uso |
 |---|---|
 | `seed_demo` | Datos demo completos (idempotente; `--force` recrea) |
 | `verify_audit_chain` | Verifica la cadena de auditoría (exit 1 si está alterada; útil para cron) |
 
-## 12. TODO(backend) documentados
+## 13. TODO(backend) documentados
 
 - `apps/ai_engine/stub.py`: placeholder determinista del fine-tuning (el equipo ML lo reemplaza).
 - `apps/trademarks`: registro de referencia sin endpoints (contrato del frontend no lo exige).
 - PDF: si WeasyPrint no está instalado en el host, `GET /exams/{id}/draft/pdf` responde 501 con
   mensaje claro (en Docker sí está incluido).
 
-## 13. Criterios de aceptación
+## 14. Criterios de aceptación
 
 - [x] `pytest` verde (150) y cobertura ≥80% en apps críticas (85.3%; dashboard 100%).
 - [x] `GET /api/v1/dashboard/summary` responde 200 con el shape exacto y 401 anónimo (verificado en vivo).
