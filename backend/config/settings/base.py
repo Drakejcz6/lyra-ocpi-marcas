@@ -1,0 +1,269 @@
+"""Settings base compartidos por todos los entornos del backend OCPI.
+
+Seguridad, JWT, DRF, Celery, cache, IA desacoplada y cifrado de PII se
+configuran aquí; cada entorno (dev/prod/test) solo sobrescribe lo necesario.
+"""
+
+from datetime import timedelta
+from pathlib import Path
+
+import environ
+from celery.schedules import crontab
+
+# BASE_DIR = carpeta backend/ (config/settings/base.py -> sube 3 niveles)
+BASE_DIR = Path(__file__).resolve().parent.parent.parent
+
+env = environ.Env()
+environ.Env.read_env(str(BASE_DIR / ".env"))
+
+# ------------------------------------------------------------------ Django --
+SECRET_KEY = env("SECRET_KEY", default="insecure-dev-key-DO-NOT-USE-IN-PROD")
+DEBUG = False
+APP_VERSION = env("APP_VERSION", default="1.0.0")
+ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=["localhost", "127.0.0.1"])
+
+DJANGO_APPS = [
+    "django.contrib.admin",
+    "django.contrib.auth",
+    "django.contrib.contenttypes",
+    "django.contrib.sessions",
+    "django.contrib.messages",
+    "django.contrib.staticfiles",
+]
+
+THIRD_PARTY_APPS = [
+    "rest_framework",
+    "rest_framework_simplejwt.token_blacklist",
+    "corsheaders",
+    "django_filters",
+    "drf_spectacular",
+]
+
+LOCAL_APPS = [
+    "apps.common",
+    "apps.accounts",
+    "apps.audit",
+    "apps.ai_engine",
+    "apps.exams",
+    "apps.trademarks",
+    "apps.interference",
+    "apps.niza",
+    "apps.distinctiveness",
+    "apps.documents",
+    "apps.dictamen",
+    "apps.decisions",
+    "apps.feedback",
+    "apps.admin_ops",
+    "apps.model_registry",
+    "apps.batch",
+    "apps.glossary",
+]
+
+INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
+
+MIDDLEWARE = [
+    "django.middleware.security.SecurityMiddleware",
+    "corsheaders.middleware.CorsMiddleware",
+    "django.contrib.sessions.middleware.SessionMiddleware",
+    "django.middleware.common.CommonMiddleware",
+    "django.middleware.csrf.CsrfViewMiddleware",
+    "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "django.contrib.messages.middleware.MessageMiddleware",
+    "django.middleware.clickjacking.XFrameOptionsMiddleware",
+    # Guarda la petición en un ContextVar para auditoría (IP, user-agent).
+    "apps.common.middleware.RequestContextMiddleware",
+]
+
+ROOT_URLCONF = "config.urls"
+
+TEMPLATES = [
+    {
+        "BACKEND": "django.template.backends.django.DjangoTemplates",
+        "DIRS": [BASE_DIR / "apps" / "dictamen" / "templates"],
+        "APP_DIRS": True,
+        "OPTIONS": {
+            "context_processors": [
+                "django.template.context_processors.request",
+                "django.contrib.auth.context_processors.auth",
+                "django.contrib.messages.context_processors.messages",
+            ],
+        },
+    },
+]
+
+WSGI_APPLICATION = "config.wsgi.application"
+
+DATABASES = {"default": env.db("DATABASE_URL", default="postgres://ocpi:ocpi@localhost:5432/ocpi")}
+DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+
+AUTH_USER_MODEL = "accounts.User"
+
+PASSWORD_HASHERS = [
+    "django.contrib.auth.hashers.Argon2PasswordHasher",
+    "django.contrib.auth.hashers.PBKDF2PasswordHasher",
+    "django.contrib.auth.hashers.PBKDF2SHA1PasswordHasher",
+    "django.contrib.auth.hashers.ScryptPasswordHasher",
+]
+
+AUTH_PASSWORD_VALIDATORS = [
+    {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
+    {
+        "NAME": "django.contrib.auth.password_validation.MinimumLengthValidator",
+        "OPTIONS": {"min_length": 8},
+    },
+    {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
+    {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
+]
+
+# ----------------------------------------------------------------------- i18n
+LANGUAGE_CODE = "es"
+TIME_ZONE = "America/Havana"
+USE_I18N = True
+USE_TZ = True
+DATE_INPUT_FORMATS = ["%Y-%m-%d", "%d/%m/%Y"]
+
+# ------------------------------------------------------------------- estáticos
+STATIC_URL = "static/"
+STATIC_ROOT = BASE_DIR / "staticfiles"
+MEDIA_URL = "/media/"
+MEDIA_ROOT = env("MEDIA_ROOT", default=str(BASE_DIR / "media"))
+FILE_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024  # 10 MB por archivo
+# Máximo 10 archivos por lote (regla de negocio del procesamiento por lotes).
+DATA_UPLOAD_MAX_NUMBER_FILES = 10
+
+# ---------------------------------------------------------------------- DRF --
+REST_FRAMEWORK = {
+    "DEFAULT_AUTHENTICATION_CLASSES": (
+        "rest_framework_simplejwt.authentication.JWTAuthentication",
+    ),
+    "DEFAULT_PERMISSION_CLASSES": ("rest_framework.permissions.IsAuthenticated",),
+    "DEFAULT_PAGINATION_CLASS": "apps.common.pagination.DefaultPagination",
+    "PAGE_SIZE": 20,
+    "DEFAULT_FILTER_BACKENDS": ("django_filters.rest_framework.DjangoFilterBackend",),
+    # camelCase <-> snake_case automático: el contrato del frontend es camelCase.
+    "DEFAULT_RENDERER_CLASSES": ("djangorestframework_camel_case.render.CamelCaseJSONRenderer",),
+    "DEFAULT_PARSER_CLASSES": (
+        "djangorestframework_camel_case.parser.CamelCaseJSONParser",
+        "rest_framework.parsers.MultiPartParser",
+        "rest_framework.parsers.FormParser",
+    ),
+    "EXCEPTION_HANDLER": "apps.common.exceptions.api_exception_handler",
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    "DEFAULT_THROTTLE_CLASSES": (
+        "rest_framework.throttling.AnonRateThrottle",
+        "rest_framework.throttling.UserRateThrottle",
+    ),
+    "DEFAULT_THROTTLE_RATES": {
+        "anon": "60/min",
+        "user": "1200/min",
+        "login": "10/min",
+        "refresh": "60/min",
+    },
+    "JSON_UNDERSCOREIZE": {"no_underscore_before_number": True},
+}
+
+SIMPLE_JWT = {
+    "ACCESS_TOKEN_LIFETIME": timedelta(minutes=15),
+    "REFRESH_TOKEN_LIFETIME": timedelta(days=7),
+    "ROTATE_REFRESH_TOKENS": True,
+    "BLACKLIST_AFTER_ROTATION": True,
+    "UPDATE_LAST_LOGIN": True,
+    "AUTH_HEADER_TYPES": ("Bearer",),
+    "SIGNING_KEY": SECRET_KEY,
+}
+
+SPECTACULAR_SETTINGS = {
+    "TITLE": "OCPI - API de Examen Sustantivo de Marcas",
+    "DESCRIPTION": (
+        "API REST del sistema híbrido de IA para el examen sustantivo de marcas "
+        "de la Oficina Cubana de la Propiedad Industrial (OCPI)."
+    ),
+    "VERSION": APP_VERSION,
+    "OAS_VERSION": "3.1.0",  # OpenAPI 3.1 como fuente de verdad del contrato
+    "SERVE_INCLUDE_SCHEMA": False,
+    "COMPONENT_SPLIT_REQUEST": True,
+    "SCHEMA_PATH_PREFIX": "/api/v1",
+    # Nombres estables para enums repetidos (evita colisiones tipo StatusAc7Enum).
+    "ENUM_NAME_OVERRIDES": {
+        "ExamStatusEnum": "apps.exams.models.ExamStatus",
+        "SignTypeEnum": "apps.exams.models.SignType",
+        "ModelVersionStatusEnum": "apps.model_registry.models.VersionStatus",
+        "BatchStateEnum": "apps.batch.models.BatchState",
+        "BatchItemStateEnum": "apps.batch.models.BatchItemState",
+        "RetrainStatusEnum": "apps.admin_ops.models.RetrainStatus",
+        "RetrainTriggerEnum": "apps.admin_ops.models.RetrainTrigger",
+        "DictamenRecommendationEnum": "apps.dictamen.models.Recommendation",
+        "DictamenGeneratedByEnum": "apps.dictamen.models.GeneratedBy",
+        "DecisionTypeEnum": "apps.decisions.models.DecisionType",
+        "SimilarityTypeEnum": "apps.interference.models.SimilarityType",
+        "InterferenceSourceEnum": "apps.interference.models.InterferenceSource",
+    },
+}
+
+# --------------------------------------------------------------------- CORS --
+CORS_ALLOWED_ORIGINS = env.list(
+    "CORS_ALLOWED_ORIGINS", default=["http://localhost:3000", "http://127.0.0.1:3000"]
+)
+
+# -------------------------------------------------------------------- cache --
+REDIS_URL = env("REDIS_URL", default="")
+if REDIS_URL:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": REDIS_URL,
+            "KEY_PREFIX": "ocpi",
+        }
+    }
+else:
+    CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+
+# ------------------------------------------------------------------- Celery --
+CELERY_BROKER_URL = REDIS_URL or "memory://"
+CELERY_TASK_ALWAYS_EAGER = env.bool("CELERY_TASK_ALWAYS_EAGER", default=False)
+CELERY_TASK_EAGER_PROPAGATES = True
+CELERY_TASK_ACKS_LATE = True
+CELERY_WORKER_PREFETCH_MULTIPLIER = 1
+CELERY_BEAT_SCHEDULE = {
+    # Regla de negocio 3: re-entrenamiento automático cada 100 feedback nuevos.
+    "check-pending-feedback": {
+        "task": "apps.feedback.tasks.check_pending_feedback",
+        "schedule": crontab(minute=0),
+    },
+}
+
+# --------------------------------------------------------- IA desacoplada ----
+# Clase que implementa apps.ai_engine.interfaces.AIEngine.
+AI_ENGINE_CLASS = env("AI_ENGINE_CLASS", default="apps.ai_engine.stub.StubAIEngine")
+AI_STUB_LATENCY = env.float("AI_STUB_LATENCY", default=0.15)
+
+# ------------------------------------------------- cifrado de PII (AES-256) --
+# Clave urlsafe de 32 bytes para AESGCM (ver apps/common/fields.py).
+PII_ENCRYPTION_KEY = env("PII_ENCRYPTION_KEY", default="")
+
+# ------------------------------------------------------------- seguridad -----
+X_FRAME_OPTIONS = "DENY"
+SECURE_CONTENT_TYPE_NOSNIFF = True
+SECURE_REFERRER_POLICY = "strict-origin-when-cross-origin"
+SESSION_COOKIE_HTTPONLY = True
+CSRF_TRUSTED_ORIGINS = env.list("CSRF_TRUSTED_ORIGINS", default=[])
+
+# ------------------------------------------------------------------ logging --
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "standard": {"format": "%(asctime)s %(levelname)s %(name)s %(message)s"},
+    },
+    "handlers": {
+        "console": {"class": "logging.StreamHandler", "formatter": "standard"},
+    },
+    "root": {"handlers": ["console"], "level": "INFO"},
+    "loggers": {
+        "django.db.backends": {"level": "WARNING"},
+        "ocpi": {"level": "INFO"},
+    },
+}
+
+# ------------------------------------------------------------------- alertas --
+ADMIN_ALERT_EMAIL = env("ADMIN_ALERT_EMAIL", default="admin@ocpi.cu")

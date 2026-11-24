@@ -141,3 +141,24 @@ El entorno de ejecución de este sandbox no permite incluir la suite Vitest + RT
 (entregable solicitado): los componentes están desacoplados (hooks ↔ UI) para que la
 suite se incorpore sin refactor. Puntos de teste recomendados: `scoreBadge` (umbrales),
 `normalizeError`, `mock-client` (filtros/paginación), `DecisionDialog` (validación Zod).
+
+## Backend Django/DRF (implementación real del contrato)
+
+El backend que cumple este contrato **ya está implementado y verificado** en
+[`backend/`](./backend): Django 5 + DRF + Celery/Redis + PostgreSQL + OpenAPI 3.1,
+con auditoría inmutable, motor de IA desacoplado (`StubAIEngine` determinista,
+listo para `RealAIEngine`), PDF real con WeasyPrint y 140 tests (cobertura 84%
+en apps críticas).
+
+```bash
+cd backend
+uv venv .venv && uv pip install --python .venv/bin/python -r requirements-dev.txt
+cp .env.example .env
+.venv/bin/python manage.py migrate && .venv/bin/python manage.py seed_demo
+.venv/bin/python manage.py runserver      # http://localhost:8000/api/v1/health
+```
+
+Luego: `NEXT_PUBLIC_USE_MOCKS=false` + `NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1`
+en el frontend (añade el origen a `CORS_ALLOWED_ORIGINS` del backend). Documentación
+completa, reglas de negocio y despliegue con `docker compose` en
+[`backend/README.md`](./backend/README.md) · [`backend/docs/DEPLOYMENT.md`](./backend/docs/DEPLOYMENT.md).

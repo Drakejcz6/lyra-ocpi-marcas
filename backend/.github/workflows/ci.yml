@@ -1,0 +1,49 @@
+# CI del backend OCPI.
+# NOTA: si el backend se publica como repositorio propio, mover este archivo a
+# la raíz del repo (.github/workflows/ci.yml). Aquí asume repo dedicado.
+name: ocpi-backend-ci
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependencias
+        run: uv pip install --system -r requirements-dev.txt
+
+      - name: Ruff (lint)
+        run: ruff check .
+
+      - name: Black (formato)
+        run: black --check .
+
+      - name: mypy (tipos)
+        run: mypy apps
+        continue-on-error: true # TODO: endurecer hasta strict cuando django-stubs estabilice
+
+      - name: pytest + cobertura >= 80% (apps críticas)
+        run: >
+          python -m pytest -q
+          --cov=apps.accounts --cov=apps.exams --cov=apps.decisions
+          --cov=apps.feedback --cov=apps.admin_ops --cov=apps.model_registry
+          --cov=apps.audit
+          --cov-report=term-missing --cov-fail-under=80
+
+      - name: OpenAPI (validación del schema)
+        run: python manage.py spectacular --settings config.settings.test --validate
+
+      - name: Migraciones consistentes
+        run: python manage.py makemigrations --check --settings config.settings.test

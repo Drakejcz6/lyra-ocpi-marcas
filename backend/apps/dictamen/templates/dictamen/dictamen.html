@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Dictamen de examen sustantivo — Expediente {{ exam.file_number }}</title>
+<style>
+  @page {
+    size: A4;
+    margin: 2.4cm 2cm 2.8cm 2cm;
+    @bottom-center {
+      content: "{{ institution }} · Dictamen v{{ draft.version }} · Confianza: {{ draft.confidence }} · Página " counter(page) " de " counter(pages);
+      font-family: Georgia, 'Times New Roman', serif;
+      font-size: 8.5pt;
+      color: #6b7280;
+    }
+  }
+  body {
+    font-family: Georgia, 'Times New Roman', serif;
+    font-size: 10.5pt;
+    line-height: 1.55;
+    color: #1f2937;
+  }
+  .header {
+    text-align: center;
+    border-bottom: 2px solid #1e3a5f;
+    padding-bottom: 10px;
+    margin-bottom: 18px;
+  }
+  .institution {
+    font-size: 12pt;
+    font-weight: bold;
+    color: #1e3a5f;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+  }
+  .title {
+    margin-top: 6px;
+    font-size: 14pt;
+    font-weight: bold;
+  }
+  .subtitle {
+    margin-top: 2px;
+    font-size: 9.5pt;
+    color: #6b7280;
+  }
+  h2 {
+    font-size: 11.5pt;
+    color: #1e3a5f;
+    border-bottom: 1px solid #1e3a5f;
+    padding-bottom: 3px;
+    margin: 18px 0 8px;
+  }
+  table.data {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 10px 0 14px;
+  }
+  table.data th, table.data td {
+    border: 1px solid #cbd5e1;
+    padding: 6px 9px;
+    text-align: left;
+    font-size: 10pt;
+  }
+  table.data th {
+    background: #eef2f7;
+    color: #1e3a5f;
+    width: 30%;
+  }
+  .analysis {
+    white-space: pre-line;
+    text-align: justify;
+  }
+  ul.legal { margin: 6px 0 0 18px; padding: 0; }
+  ul.legal li { margin-bottom: 4px; }
+  .conclusion {
+    border: 1px solid #1e3a5f;
+    background: #f5f8fc;
+    padding: 10px 12px;
+    text-align: justify;
+  }
+  .badge {
+    display: inline-block;
+    padding: 2px 10px;
+    border: 1px solid #1e3a5f;
+    border-radius: 3px;
+    font-weight: bold;
+    font-size: 9.5pt;
+  }
+  .signature { margin-top: 46px; text-align: center; }
+  .signature .line {
+    display: inline-block;
+    width: 240px;
+    border-top: 1px solid #1f2937;
+    padding-top: 4px;
+    font-size: 10pt;
+  }
+  .meta {
+    margin-top: 22px;
+    font-size: 8.5pt;
+    color: #6b7280;
+    border-top: 1px solid #cbd5e1;
+    padding-top: 6px;
+  }
+</style>
+</head>
+<body>
+
+  <div class="header">
+    <div class="institution">{{ institution }}</div>
+    <div class="title">Dictamen de Examen Sustantivo de Marca</div>
+    <div class="subtitle">Documento generado con asistencia de inteligencia artificial · Sujeto a revisión humana</div>
+  </div>
+
+  <h2>Datos del expediente</h2>
+  <table class="data">
+    <tr><th>Expediente</th><td>{{ exam.file_number }}</td></tr>
+    <tr><th>Signo solicitado</th><td>{{ exam.trademark_name|default:"—" }}</td></tr>
+    <tr><th>Clase de Niza</th><td>{{ exam.niza_class|default:"—" }}</td></tr>
+    <tr><th>Solicitante</th><td>{{ exam.applicant_name|default:"—" }}</td></tr>
+    <tr><th>Recomendación</th><td><span class="badge">{{ draft.recommendation }}</span></td></tr>
+    <tr><th>Confianza del análisis</th><td>{{ draft.confidence|floatformat:1 }}%</td></tr>
+  </table>
+
+  <h2>1. Análisis</h2>
+  <div class="analysis">{{ draft.analysis }}</div>
+
+  {% if interferences %}
+  <h2>Interferencias detectadas</h2>
+  <table class="data">
+    <tr>
+      <th>Signo</th>
+      <th>Titular</th>
+      <th>Clase</th>
+      <th>Puntuación</th>
+      <th>Origen</th>
+    </tr>
+    {% for interference in interferences %}
+    <tr>
+      <td>{{ interference.trademark_name }}</td>
+      <td>{{ interference.holder|default:"—" }}</td>
+      <td>{{ interference.niza_class }}</td>
+      <td>{{ interference.score|floatformat:1 }}</td>
+      <td>{{ interference.source }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+
+  {% if niza %}
+  <h2>Clasificación de Niza</h2>
+  <table class="data">
+    <tr>
+      <th>Término</th>
+      <th>Clase actual</th>
+      <th>Clase sugerida</th>
+      <th>Confianza</th>
+      <th>Válido</th>
+    </tr>
+    {% for item in niza.items %}
+    <tr>
+      <td>{{ item.term }}</td>
+      <td>{{ item.current_class }}</td>
+      <td>{{ item.suggested_class }}</td>
+      <td>{{ item.confidence|floatformat:1 }}</td>
+      <td>{{ item.is_valid|yesno:"Sí,No" }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  <p>{{ niza.summary }}</p>
+  {% endif %}
+
+  {% if distinctiveness %}
+  <h2>Distinctividad del signo</h2>
+  <p>{{ distinctiveness.explanation }}</p>
+  <p><em>{{ distinctiveness.normative_reference }}</em></p>
+  {% endif %}
+
+  {% if power %}
+  <h2>Documentación de representación (poder)</h2>
+  <p>Documento: {{ power.document_name|default:"—" }} · Confianza OCR: {{ power.ocr_confidence|floatformat:1 }}%</p>
+  {% if power.issues %}
+  <ul class="legal">
+    {% for issue in power.issues %}
+    <li>[{{ issue.severity }}] {{ issue.message }}</li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p>Sin incidencias detectadas en el documento de poder.</p>
+  {% endif %}
+  {% endif %}
+
+  <h2>2. Fundamentación legal</h2>
+  <ul class="legal">
+    {% for basis in draft.legal_basis %}
+    <li>{{ basis }}</li>
+    {% endfor %}
+  </ul>
+
+  <h2>3. Conclusión</h2>
+  <div class="conclusion">{{ draft.conclusion }}</div>
+
+  <div class="signature">
+    <div class="line">
+      Examinador{% if draft.edited_by %}: {{ draft.edited_by.username }}{% endif %}
+    </div>
+  </div>
+
+  <div class="meta">
+    {{ institution }} · Generado: {{ draft.generated_at }}{% if draft.edited_at %} · Última edición: {{ draft.edited_at }}{% endif %} ·
+    Versión: {{ draft.version }} · Confianza: {{ draft.confidence|floatformat:1 }}% · Emitido: {{ generated }}
+  </div>
+
+</body>
+</html>

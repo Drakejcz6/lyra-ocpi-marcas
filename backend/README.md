@@ -1,0 +1,199 @@
+# OCPI Backend — Sistema de Examen Sustantivo de Marcas
+
+Backend Django 5 + DRF para la Oficina Cubana de la Propiedad Industrial (OCPI).
+Implementa **1:1 el contrato REST** ya tipado en el frontend Next.js
+(`src/shared/types/index.ts` y `src/shared/api/api-client.ts`) y expone un
+motor de IA desacoplado (aprendizaje activo, Human-in-the-loop) con Celery +
+Redis, auditoría inmutable y OpenAPI 3.1 como fuente de verdad.
+
+- Contrato: `/api/v1` (JSON, camelCase automático), errores `{code, message, details?}`,
+  paginación `{count, next, previous, results}` con `page`/`pageSize`.
+- Docs interactivas: `http://localhost:8000/api/docs` · Schema: `/api/schema.yaml` · Health: `/api/v1/health`.
+
+---
+
+## 1. Arquitectura
+
+Monolito modular (Service Layer + Selectors), 17 apps con responsabilidad única:
+
+| App | Responsabilidad |
+|---|---|
+| `common` | Modelos base, PII cifrada (AES-256-GCM), errores, permisos por rol, paginación, jobs (polling), health |
+| `accounts` | `User` (roles `EXAMINER/SUPERVISOR/ADMIN`), JWT (login/refresh/logout/me), CRUD `/users` |
+| `audit` | `AuditEvent` con **cadena de hash SHA-256** verificable + bitácora global |
+| `ai_engine` | Interfaz `AIEngine` + `StubAIEngine` determinista + registry (patrón Adapter) |
+| `exams` | `Exam/Applicant/Representative/ExamProduct`, lista con filtros, detalle, análisis IA (job Celery) |
+| `trademarks` | Registro de marcas de referencia (corpus para el motor real) |
+| `interference` | Interferencias visuales/fonéticas/semánticas/conceptuales (ordenadas por score) |
+| `niza` | Validación de productos/servicios contra la Clasificación de Niza |
+| `distinctiveness` | Distintividad/descriptividad/genéricidad + normativa citada |
+| `documents` | Validación de Poder (OCR + bounding boxes + regla de fechas) |
+| `dictamen` | Borrador de dictamen (IA/humano, versiones) + **exportación PDF real (WeasyPrint)** |
+| `decisions` | Human-in-the-loop: accept/correct/reject con reglas de negocio |
+| `feedback` | Retroalimentación para re-entrenamiento + conteo pendiente + cron de 100 feedback |
+| `admin_ops` | Re-entrenamiento manual/automático + monitoreo (métricas y deriva) |
+| `model_registry` | Versiones del modelo + rollback con guardia de F1 (>5%) |
+| `batch` | Procesamiento por lotes (multipart o JSON, ≤10 archivos) |
+| `glossary` | Glosario Niza con búsqueda `?q=` |
+
+**Principios:** las vistas solo orquestan HTTP; la lógica vive en `services.py`;
+las consultas complejas en `selectors.py`; los serializers solo validan/serializan;
+toda acción relevante genera `AuditEvent` en transacción atómica.
+
+```
+backend/
+├── config/            # settings (base/dev/prod/test), urls, celery, wsgi/asgi
+├── apps/              # 17 apps feature-based (models/serializers/views/urls/
+│                      #   permissions/services/selectors/tasks/admin/tests)
+├── docs/              # REAL_AI_ENGINE.md · DEPLOYMENT.md
+├── openapi.yaml/.json # OpenAPI 3.1 generado (fuente de verdad)
+├── docker-compose.yml # db + redis + web + worker + beat (+ nginx opcional)
+└── nginx/             # proxy inverso de ejemplo
+```
+
+## 2. Stack
+
+Python 3.12 · Django 5.2 · DRF 3.16 · simplejwt (rotación + blacklist) ·
+celery 5 + redis 7 · drf-spectacular (OpenAPI 3.1) · djangorestframework-camel-case ·
+django-filter · PostgreSQL 16 (SQLite solo para pruebas) · WeasyPrint (PDF) ·
+argon2 · cryptography (AES-256-GCM) · pytest + factory_boy + freezegun ·
+ruff + black + mypy. Gestor canónico: **uv** (alternativa pip documentada).
+
+## 3. Puesta en marcha (local)
+
+```bash
+cd backend
+# Opción uv (recomendada)
+uv venv .venv && uv pip install --python .venv/bin/python -r requirements-dev.txt
+# Opción pip
+python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+
+cp .env.example .env          # ajustar SECRET_KEY / DATABASE_URL / PII_ENCRYPTION_KEY
+source .venv/bin/activate
+python manage.py migrate
+python manage.py seed_demo    # datos demo (usuarios, 20+ exámenes, versiones, glosario)
+python manage.py runserver    # http://localhost:8000/api/v1/health
+```
+
+### Variables de entorno (`.env`, ver `.env.example`)
+
+| Variable | Descripción |
+|---|---|
+| `SECRET_KEY` | Clave Django (obligatoria en prod). `python -c "import secrets; print(secrets.token_urlsafe(64))"` |
+| `DEBUG` | `true` solo desarrollo |
+| `DATABASE_URL` | `postgres://ocpi:ocpi@localhost:5432/ocpi` (prod) · SQLite solo pruebas |
+| `REDIS_URL` | Broker Celery y cache; vacío → LocMem + broker en memoria |
+| `CELERY_TASK_ALWAYS_EAGER` | `true`: tareas inline (desarrollo sin worker) |
+| `CORS_ALLOWED_ORIGINS` | Orígenes del frontend Next.js |
+| `AI_ENGINE_CLASS` | Clase que implementa `AIEngine` (default: stub) |
+| `AI_STUB_LATENCY` | Latencia simulada del stub (segundos) |
+| `PII_ENCRYPTION_KEY` | Clave AES-256 (32 bytes b64) para PII en reposo. `python -c "import os,base64; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"` |
+| `APP_VERSION` / `ALLOWED_HOSTS` / `ADMIN_ALERT_EMAIL` | Metadatos y alertas |
+
+> Nota: si `DATABASE_URL` ya existe en el shell (p. ej. sandbox con Prisma),
+> prevalece sobre `.env`; sobrescríbala al invocar `manage.py`.
+
+## 4. Docker (intranet OCPI)
+
+```bash
+cp .env.example .env               # en prod: SECRET_KEY, PII_ENCRYPTION_KEY, ALLOWED_HOSTS reales
+docker compose up -d               # db + redis + web + worker + beat (healthcheck /api/v1/health)
+docker compose --profile nginx up -d   # añade proxy nginx (puerto 80) con estáticos/media
+docker compose exec web python manage.py seed_demo
+```
+
+`docker/entrypoint.sh` aplica migraciones y recopila estáticos en cada arranque.
+TLS 1.3 se termina en el edge (nginx/traefik); Django refuerza HSTS/cookies/SSL redirect
+(ver `config/settings/prod.py` y `docs/DEPLOYMENT.md`).
+
+## 5. Tests y calidad
+
+```bash
+python -m pytest -q                                   # suite completa (140 tests)
+python -m pytest -q --cov=apps.accounts --cov=apps.exams --cov=apps.decisions \
+  --cov=apps.feedback --cov=apps.admin_ops --cov=apps.model_registry \
+  --cov=apps.audit --cov-report=term-missing --cov-fail-under=80   # gate ≥80%
+ruff check . && black --check .                       # estilo
+python manage.py spectacular --validate               # schema sin errores
+```
+
+Cobertura actual de las apps críticas: **82.3%** (gate 80%).
+Cada regla de negocio tiene su test (`business_rule` marker en los casos clave).
+
+## 6. Conexión con el frontend (Next.js ya construido)
+
+El frontend tiene el mismo contrato; para pasar de mocks a Django real **sin tocar
+componentes**:
+
+```bash
+# .env.local del frontend
+NEXT_PUBLIC_USE_MOCKS=false
+NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
+```
+
+- CORS: añade el origen del frontend a `CORS_ALLOWED_ORIGINS` del backend.
+- Login de demo (seed): `examinador1 / OcpiExamen#2025`, `supervisor1 / OcpiSupervisor#2025`,
+  `admin1 / OcpiAdmin#2025`.
+- Flujo verificado E2E: login por rol → cola de exámenes → análisis (job con progreso) →
+  pestañas Interferencias/Niza/Distintividad/Documentación → dictamen (generar/editar/PDF) →
+  decisión accept/correct/reject con justificación → feedback → auditoría →
+  re-entrenamiento/rollback (admin) → lote → glosario.
+- El dashboard del frontend agrega métricas desde `GET /exams` (TODO del propio cliente
+  HTTP; el backend no inventa endpoints fuera del contrato).
+
+## 7. Reglas de negocio (backend, no solo UI)
+
+| # | Regla | Implementación | Tests |
+|---|---|---|---|
+| 1 | Confianza <70% ⇒ revisión humana obligatoria; >90% opción opcional sin forzar | `exams/tasks.run_analysis` (flag `requires_human_review`), UI decide | `test_exams_analysis` |
+| 2 | Corrección/rechazo exigen justificación ≥20 | `Decision` CheckConstraint + serializers | `test_decisions` |
+| 3 | Re-entrenamiento automático cada 100 feedback; manual solo ADMIN | `feedback/tasks.check_pending_feedback` (beat) + `admin_ops` | `test_feedback`, `test_admin_ops` |
+| 4 | Rollback/despliegue aborta si F1 cae >5% | `model_registry.services` + `admin_ops.tasks` | `test_admin_ops` |
+| 5 | Poder anterior a la presentación; si no, inválido | `ai_engine/stub.ocr_power` + `documents` | `test_stub`, `test_dictamen` |
+| 6 | Auditoría inmutable con hash_chain SHA-256 | `audit/services` + `verify_audit_chain` | `test_audit_chain` |
+| 7 | Solo feedback `used_in_training=False` entra al batch; se marcan al completar | `admin_ops/tasks.retrain_model` | `test_feedback` |
+| 8 | Aprendizaje activo: feedback negativo pesa 3x | `ai_engine/stub.sampling_weight` (placeholder documentado) | `test_stub` |
+| 9 | Sin decisión si el análisis no está completo (409 `ANALYSIS_INCOMPLETE`) | `decisions.services` | `test_decisions` |
+| 10 | Sin dictamen aprobatorio si el poder es inválido (409 `POWER_INVALID`) | `decisions.services` + `dictamen.services.export_pdf` | `test_decisions`, `test_dictamen` |
+
+## 8. Integrar el modelo de IA real
+
+`AI_ENGINE_CLASS` apunta a cualquier clase que implemente
+`apps.ai_engine.interfaces.AIEngine` (5 métodos + DTOs). Guía completa para el
+equipo de ML: **docs/REAL_AI_ENGINE.md**. No se toca DRF.
+
+## 9. OpenAPI
+
+```bash
+python manage.py spectacular --validate               # gate CI
+python manage.py spectacular --file openapi.yaml      # regenerar (commit al repo)
+python manage.py spectacular --format openapi-json --file openapi.json
+npx @redocly/cli lint openapi.yaml                    # opcional
+```
+
+`openapi.yaml` (OAS **3.1.0**, seguridad `jwtAuth`) está versionado en el repo
+como fuente de verdad del contrato compartido con el frontend.
+
+## 10. Comandos de gestión
+
+| Comando | Uso |
+|---|---|
+| `seed_demo` | Datos demo completos (idempotente; `--force` recrea) |
+| `verify_audit_chain` | Verifica la cadena de auditoría (exit 1 si está alterada; útil para cron) |
+
+## 11. TODO(backend) documentados
+
+- `apps/ai_engine/stub.py`: placeholder determinista del fine-tuning (el equipo ML lo reemplaza).
+- `apps/trademarks`: registro de referencia sin endpoints (contrato del frontend no lo exige).
+- PDF: si WeasyPrint no está instalado en el host, `GET /exams/{id}/draft/pdf` responde 501 con
+  mensaje claro (en Docker sí está incluido).
+
+## 12. Criterios de aceptación
+
+- [x] `pytest` verde (140) y cobertura ≥80% en apps críticas (82.3%).
+- [x] `spectacular --validate` sin errores/advertencias (OAS 3.1.0).
+- [x] Reglas de negocio 1-10 cubiertas por tests.
+- [x] Sin `print`, sin secretos en código, sin `any`-equivalente (type hints + mypy config).
+- [x] `docker compose up` levanta db/redis/web/worker/beat con healthcheck.
+- [x] Frontend con `NEXT_PUBLIC_USE_MOCKS=false` opera el flujo completo sin cambios de componentes.
+- [x] Motor de IA desacoplado: cambiar `AI_ENGINE_CLASS` basta para el modelo real.

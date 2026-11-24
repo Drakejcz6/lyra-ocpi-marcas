@@ -1,0 +1,1785 @@
+CADENA VÁLIDA: 113 eventos verificados.
+openapi: 3.0.3
+info:
+  title: OCPI - API de Examen Sustantivo de Marcas
+  version: 1.0.0
+  description: API REST del sistema híbrido de IA para el examen sustantivo de marcas
+    de la Oficina Cubana de la Propiedad Industrial (OCPI).
+paths:
+  /api/v1/admin/audit-logs:
+    get:
+      operationId: admin_audit_logs_list
+      description: GET /api/v1/admin/audit-logs (paginado; solo ADMIN).
+      parameters:
+      - name: page
+        required: false
+        in: query
+        description: Un número de página dentro del conjunto de resultados paginado.
+        schema:
+          type: integer
+      - name: pageSize
+        required: false
+        in: query
+        description: Número de resultados a devolver por página.
+        schema:
+          type: integer
+      tags:
+      - admin
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedAuditEventList'
+          description: ''
+  /api/v1/admin/model-versions:
+    get:
+      operationId: admin_model_versions_list
+      description: GET /admin/model-versions -> ModelVersion[] sin paginar (-trainedAt).
+      tags:
+      - admin
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ModelVersion'
+          description: ''
+  /api/v1/admin/model-versions/{version_id}/rollback:
+    post:
+      operationId: admin_model_versions_rollback_create
+      description: Ejecuta el rollback con las reglas de negocio y devuelve la versión.
+      parameters:
+      - in: path
+        name: version_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - admin
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
+  /api/v1/admin/monitoring:
+    get:
+      operationId: admin_monitoring_retrieve
+      description: Devuelve las métricas agregadas del sistema (sin paginar).
+      tags:
+      - admin
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
+  /api/v1/admin/retrain:
+    post:
+      operationId: admin_retrain_create
+      description: Crea el job, encola la tarea Celery y devuelve su identificador.
+      tags:
+      - admin
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
+  /api/v1/auth/login:
+    post:
+      operationId: auth_login_create
+      description: POST /api/v1/auth/login -> {access, refresh, user}.
+      tags:
+      - auth
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+          description: ''
+        '401':
+          description: Credenciales inválidas.
+  /api/v1/auth/logout:
+    post:
+      operationId: auth_logout_create
+      description: POST /api/v1/auth/logout - blacklista el refresh si se envía; siempre
+        204.
+      tags:
+      - auth
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LogoutRequestRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/LogoutRequestRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/LogoutRequestRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: Sesión cerrada.
+  /api/v1/auth/refresh:
+    post:
+      operationId: auth_refresh_create
+      description: POST /api/v1/auth/refresh {refresh} -> {access} (con rotación y
+        blacklist).
+      tags:
+      - auth
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TokenRefreshRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/TokenRefreshRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/TokenRefreshRequest'
+        required: true
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenRefresh'
+          description: ''
+  /api/v1/batch:
+    get:
+      operationId: batch_retrieve
+      description: Delega el listado de lotes.
+      tags:
+      - batch
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
+    post:
+      operationId: batch_create
+      description: Valida cantidad y formatos, crea el lote y encola su procesamiento.
+      tags:
+      - batch
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
+  /api/v1/batch/{batch_id}:
+    get:
+      operationId: batch_retrieve_2
+      description: Devuelve el estado completo del lote solicitado.
+      parameters:
+      - in: path
+        name: batch_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - batch
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
+  /api/v1/exams:
+    get:
+      operationId: exams_list
+      description: GET /api/v1/exams -> Paginated<ExamSummary> con filtros del contrato.
+      parameters:
+      - in: query
+        name: confidence
+        schema:
+          type: string
+          enum:
+          - all
+          - high
+          - low
+          - medium
+        description: |-
+          * `all` - Todas
+          * `low` - Baja
+          * `medium` - Media
+          * `high` - Alta
+      - in: query
+        name: dateFrom
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: nizaClass
+        schema:
+          type: integer
+      - name: page
+        required: false
+        in: query
+        description: Un número de página dentro del conjunto de resultados paginado.
+        schema:
+          type: integer
+      - name: pageSize
+        required: false
+        in: query
+        description: Número de resultados a devolver por página.
+        schema:
+          type: integer
+      - in: query
+        name: search
+        schema:
+          type: string
+      - in: query
+        name: status
+        schema:
+          type: string
+          title: Estado
+          enum:
+          - AI_COMPLETED
+          - APPROVED
+          - IN_ANALYSIS
+          - IN_REVIEW
+          - OBSERVED
+          - PENDING
+          - QUEUED
+          - REJECTED
+        description: |-
+          * `PENDING` - Pendiente
+          * `QUEUED` - En cola
+          * `IN_ANALYSIS` - En análisis
+          * `AI_COMPLETED` - Análisis de IA completado
+          * `IN_REVIEW` - En revisión
+          * `APPROVED` - Aprobada
+          * `REJECTED` - Rechazada
+          * `OBSERVED` - Observada
+      tags:
+      - exams
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedExamSummaryList'
+          description: ''
+  /api/v1/exams/{exam_id}:
+    get:
+      operationId: exams_retrieve
+      description: GET /api/v1/exams/{id} -> ExamDetail (404 si no existe o no es
+        visible).
+      parameters:
+      - in: path
+        name: exam_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - exams
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExamDetail'
+          description: ''
+  /api/v1/exams/{exam_id}/analysis:
+    post:
+      operationId: exams_analysis_create
+      description: POST /api/v1/exams/{id}/analysis -> {jobId} (job asíncrono del
+        análisis).
+      parameters:
+      - in: path
+        name: exam_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - exams
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobIdResponse'
+          description: ''
+  /api/v1/exams/{exam_id}/audit:
+    get:
+      operationId: exams_audit_list
+      description: GET /api/v1/exams/{id}/audit -> AuditEvent[] (sin paginar, contrato).
+      parameters:
+      - in: path
+        name: exam_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - exams
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AuditEvent'
+          description: ''
+  /api/v1/exams/{exam_id}/decision:
+    post:
+      operationId: exams_decision_create
+      description: 'POST /api/v1/exams/{exam_id}/decision -> {ok: true}.'
+      parameters:
+      - in: path
+        name: exam_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - exams
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
+  /api/v1/exams/{exam_id}/distinctiveness:
+    get:
+      operationId: exams_distinctiveness_retrieve
+      description: GET /api/v1/exams/{exam_id}/distinctiveness -> DistinctivenessResult.
+      parameters:
+      - in: path
+        name: exam_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - exams
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Distinctiveness'
+          description: ''
+  /api/v1/exams/{exam_id}/documents/power:
+    get:
+      operationId: exams_documents_power_retrieve
+      description: GET /api/v1/exams/{exam_id}/documents/power -> PowerValidation.
+      parameters:
+      - in: path
+        name: exam_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - exams
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PowerValidation'
+          description: ''
+  /api/v1/exams/{exam_id}/draft:
+    post:
+      operationId: exams_draft_create
+      description: |-
+        Ruta compartida /draft: POST genera (IA) y PATCH edita (humano).
+
+        Django resuelve por patrón de URL sin distinguir métodos HTTP, por lo que
+        POST y PATCH deben convivir en una única vista para la misma ruta.
+      parameters:
+      - in: path
+        name: exam_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - exams
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
+    patch:
+      operationId: exams_draft_partial_update
+      description: |-
+        Ruta compartida /draft: POST genera (IA) y PATCH edita (humano).
+
+        Django resuelve por patrón de URL sin distinguir métodos HTTP, por lo que
+        POST y PATCH deben convivir en una única vista para la misma ruta.
+      parameters:
+      - in: path
+        name: exam_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - exams
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
+  /api/v1/exams/{exam_id}/draft/pdf:
+    get:
+      operationId: exams_draft_pdf_retrieve
+      description: GET /api/v1/exams/{exam_id}/draft/pdf -> application/pdf (adjunto).
+      parameters:
+      - in: path
+        name: exam_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - exams
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
+  /api/v1/exams/{exam_id}/feedback:
+    post:
+      operationId: exams_feedback_create
+      description: 'POST /api/v1/exams/{exam_id}/feedback -> {ok: true}.'
+      parameters:
+      - in: path
+        name: exam_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - exams
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
+  /api/v1/exams/{exam_id}/feedback/count:
+    get:
+      operationId: exams_feedback_count_retrieve
+      description: GET /api/v1/exams/{exam_id}/feedback/count -> {pendingFeedbackCount}.
+      parameters:
+      - in: path
+        name: exam_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - exams
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
+  /api/v1/exams/{exam_id}/interferences:
+    get:
+      operationId: exams_interferences_list
+      description: |-
+        GET /api/v1/exams/{exam_id}/interferences -> Interference[] (orden -score).
+
+        Sin paginación (el contrato espera un array puro). Si el examen aún no
+        tiene análisis o el motor no halló interferencias, devuelve [] (estado
+        vacío de UI, sin error).
+      parameters:
+      - in: path
+        name: exam_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - exams
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Interference'
+          description: ''
+  /api/v1/exams/{exam_id}/niza-validation:
+    get:
+      operationId: exams_niza_validation_retrieve
+      description: GET /api/v1/exams/{exam_id}/niza-validation -> NizaValidation.
+      parameters:
+      - in: path
+        name: exam_id
+        schema:
+          type: string
+          format: uuid
+        required: true
+      tags:
+      - exams
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NizaValidation'
+          description: ''
+  /api/v1/glossary/niza:
+    get:
+      operationId: glossary_niza_list
+      description: GET /glossary/niza?q= -> NizaGlossaryItem[] (máximo 50, sin paginar).
+      tags:
+      - glossary
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/NizaGlossaryItem'
+          description: ''
+  /api/v1/health:
+    get:
+      operationId: health_retrieve
+      description: GET /api/v1/health - healthcheck para Docker/monitorización.
+      tags:
+      - health
+      security:
+      - {}
+      responses:
+        '200':
+          description: No response body
+  /api/v1/jobs/{job_id}:
+    get:
+      operationId: jobs_retrieve
+      description: GET /api/v1/jobs/{jobId} - estado del job (polling cada 2s del
+        frontend).
+      parameters:
+      - in: path
+        name: job_id
+        schema:
+          type: string
+        required: true
+      tags:
+      - jobs
+      security:
+      - jwtAuth: []
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobStatus'
+          description: ''
+  /api/v1/me:
+    get:
+      operationId: me_retrieve
+      description: GET /api/v1/me -> User autenticado.
+      tags:
+      - me
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+          description: ''
+  /api/v1/users:
+    get:
+      operationId: users_list
+      description: CRUD /api/v1/users (solo ADMIN). DELETE = desactivación segura.
+      parameters:
+      - name: page
+        required: false
+        in: query
+        description: Un número de página dentro del conjunto de resultados paginado.
+        schema:
+          type: integer
+      - name: pageSize
+        required: false
+        in: query
+        description: Número de resultados a devolver por página.
+        schema:
+          type: integer
+      tags:
+      - users
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedUserList'
+          description: ''
+    post:
+      operationId: users_create
+      description: CRUD /api/v1/users (solo ADMIN). DELETE = desactivación segura.
+      tags:
+      - users
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserWriteRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/UserWriteRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/UserWriteRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserWrite'
+          description: ''
+  /api/v1/users/{id}:
+    get:
+      operationId: users_retrieve
+      description: CRUD /api/v1/users (solo ADMIN). DELETE = desactivación segura.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        description: Un Cadena UUID que identifique este usuario.
+        required: true
+      tags:
+      - users
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+          description: ''
+    put:
+      operationId: users_update
+      description: CRUD /api/v1/users (solo ADMIN). DELETE = desactivación segura.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        description: Un Cadena UUID que identifique este usuario.
+        required: true
+      tags:
+      - users
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserWriteRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/UserWriteRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/UserWriteRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserWrite'
+          description: ''
+    patch:
+      operationId: users_partial_update
+      description: CRUD /api/v1/users (solo ADMIN). DELETE = desactivación segura.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        description: Un Cadena UUID que identifique este usuario.
+        required: true
+      tags:
+      - users
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedUserWriteRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedUserWriteRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedUserWriteRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserWrite'
+          description: ''
+    delete:
+      operationId: users_destroy
+      description: CRUD /api/v1/users (solo ADMIN). DELETE = desactivación segura.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+          format: uuid
+        description: Un Cadena UUID que identifique este usuario.
+        required: true
+      tags:
+      - users
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
+components:
+  schemas:
+    Applicant:
+      type: object
+      description: Contrato `Applicant` (PII descifrada al vuelo por el campo cifrado).
+      properties:
+        name:
+          type: string
+          title: Nombre o razón social
+          maxLength: 255
+        taxId:
+          type: string
+        address:
+          type: string
+          title: Domicilio
+          maxLength: 255
+        country:
+          type: string
+          title: País
+          maxLength: 100
+        phone:
+          type: string
+          nullable: true
+        email:
+          type: string
+          nullable: true
+      required:
+      - name
+      - taxId
+    AuditEvent:
+      type: object
+      description: 'Forma exacta de `AuditEvent`: {id, timestamp, actor, actorRole,
+        action, target, details?}.'
+      properties:
+        id:
+          type: string
+          readOnly: true
+        timestamp:
+          type: string
+          format: date-time
+          readOnly: true
+          title: Fecha
+        actor:
+          type: string
+          readOnly: true
+        actorRole:
+          type: string
+          readOnly: true
+        action:
+          type: string
+          title: Acción
+          maxLength: 32
+        target:
+          type: string
+          title: Destino legible
+          maxLength: 160
+        details:
+          type: string
+          readOnly: true
+      required:
+      - action
+      - actor
+      - actorRole
+      - details
+      - id
+      - timestamp
+    Distinctiveness:
+      type: object
+      description: Forma exacta de `DistinctivenessResult` (sin id, según el contrato).
+      properties:
+        level:
+          $ref: '#/components/schemas/LevelEnum'
+        isGeneric:
+          type: boolean
+        isDescriptive:
+          type: boolean
+        isLackingDistinctiveness:
+          type: boolean
+        confidence:
+          type: number
+          format: double
+        explanation:
+          type: string
+        normativeReference:
+          type: string
+        suggestions: {}
+      required:
+      - confidence
+      - explanation
+      - isDescriptive
+      - isGeneric
+      - isLackingDistinctiveness
+      - level
+      - normativeReference
+      - suggestions
+    ExamDetail:
+      type: object
+      description: Contrato `ExamDetail` (pestañas del panel de examen).
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        fileNumber:
+          type: string
+        trademarkName:
+          type: string
+        signType:
+          type: string
+        applicantName:
+          type: string
+          readOnly: true
+        nizaClass:
+          type: integer
+        status:
+          allOf:
+          - $ref: '#/components/schemas/StatusAc7Enum'
+          title: Estado
+        aiConfidence:
+          type: number
+          format: double
+          nullable: true
+        filedAt:
+          type: string
+          format: date
+        updatedAt:
+          type: string
+          format: date-time
+        assignedTo:
+          type: string
+          nullable: true
+          readOnly: true
+        sign:
+          $ref: '#/components/schemas/TrademarkSign'
+        applicant:
+          $ref: '#/components/schemas/Applicant'
+        representative:
+          allOf:
+          - $ref: '#/components/schemas/Representative'
+          nullable: true
+        products:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExamProduct'
+        notes:
+          type: string
+          nullable: true
+        lastAnalysisAt:
+          type: string
+          format: date-time
+          nullable: true
+        history:
+          type: array
+          items:
+            type: object
+            additionalProperties: {}
+          readOnly: true
+      required:
+      - aiConfidence
+      - applicant
+      - applicantName
+      - assignedTo
+      - fileNumber
+      - filedAt
+      - history
+      - id
+      - lastAnalysisAt
+      - nizaClass
+      - notes
+      - products
+      - representative
+      - sign
+      - signType
+      - trademarkName
+      - updatedAt
+    ExamProduct:
+      type: object
+      description: Contrato `ExamProduct`.
+      properties:
+        term:
+          type: string
+          title: Término
+          maxLength: 255
+        nizaClass:
+          type: integer
+      required:
+      - nizaClass
+      - term
+    ExamSummary:
+      type: object
+      description: Contrato `ExamSummary` (fila de la lista de exámenes).
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        fileNumber:
+          type: string
+        trademarkName:
+          type: string
+        signType:
+          type: string
+        applicantName:
+          type: string
+          readOnly: true
+        nizaClass:
+          type: integer
+        status:
+          allOf:
+          - $ref: '#/components/schemas/StatusAc7Enum'
+          title: Estado
+        aiConfidence:
+          type: number
+          format: double
+          nullable: true
+        filedAt:
+          type: string
+          format: date
+        updatedAt:
+          type: string
+          format: date-time
+        assignedTo:
+          type: string
+          nullable: true
+          readOnly: true
+      required:
+      - aiConfidence
+      - applicantName
+      - assignedTo
+      - fileNumber
+      - filedAt
+      - id
+      - nizaClass
+      - signType
+      - trademarkName
+      - updatedAt
+    Interference:
+      type: object
+      description: 'Forma exacta de `Interference`: claves camelCase explícitas.'
+      properties:
+        id:
+          type: string
+          description: 'Identificador UUID como string (contrato: id string).'
+          readOnly: true
+        trademarkName:
+          type: string
+        holder:
+          type: string
+        nizaClass:
+          type: integer
+        similarityTypes: {}
+        score:
+          type: number
+          format: double
+        explanation:
+          type: string
+        source:
+          $ref: '#/components/schemas/SourceEnum'
+        registrationNumber:
+          type: string
+        visualSimilarityUrl:
+          type: string
+          nullable: true
+          description: ''''' (sin imagen) se expone como null según el contrato.'
+          readOnly: true
+      required:
+      - explanation
+      - holder
+      - id
+      - nizaClass
+      - score
+      - similarityTypes
+      - source
+      - trademarkName
+      - visualSimilarityUrl
+    JobIdResponse:
+      type: object
+      description: Respuesta de endpoints que devuelven un jobId (análisis, retrain).
+      properties:
+        job_id:
+          type: string
+      required:
+      - job_id
+    JobStatus:
+      type: object
+      description: Contrato JobStatus del frontend (GET /api/v1/jobs/{jobId}).
+      properties:
+        job_id:
+          type: string
+        status:
+          $ref: '#/components/schemas/JobStatusStatusEnum'
+        progress:
+          type: integer
+          maximum: 100
+          minimum: 0
+        stage:
+          type: string
+          nullable: true
+        result:
+          nullable: true
+        error:
+          type: string
+          nullable: true
+      required:
+      - job_id
+      - progress
+      - status
+    JobStatusStatusEnum:
+      enum:
+      - QUEUED
+      - RUNNING
+      - DONE
+      - FAILED
+      type: string
+      description: |-
+        * `QUEUED` - QUEUED
+        * `RUNNING` - RUNNING
+        * `DONE` - DONE
+        * `FAILED` - FAILED
+    LevelEnum:
+      enum:
+      - HIGH
+      - MEDIUM
+      - LOW
+      - NONE
+      type: string
+      description: |-
+        * `HIGH` - Alta
+        * `MEDIUM` - Media
+        * `LOW` - Baja
+        * `NONE` - Nula
+    LoginRequest:
+      type: object
+      description: Cuerpo de POST /auth/login.
+      properties:
+        username:
+          type: string
+          minLength: 1
+          maxLength: 150
+        password:
+          type: string
+          minLength: 1
+          maxLength: 128
+      required:
+      - password
+      - username
+    LoginResponse:
+      type: object
+      properties:
+        access:
+          type: string
+        refresh:
+          type: string
+        user:
+          $ref: '#/components/schemas/User'
+      required:
+      - access
+      - refresh
+      - user
+    LogoutRequestRequest:
+      type: object
+      properties:
+        refresh:
+          type: string
+          minLength: 1
+    ModelVersion:
+      type: object
+      description: Contrato `ModelVersion` del frontend (id, version, trainedAt, metrics...).
+      properties:
+        id:
+          type: string
+        version:
+          type: string
+        trainedAt:
+          type: string
+          format: date-time
+        trainedBy:
+          type: string
+          description: Username del responsable o 'sistema' para entrenamientos automáticos.
+          readOnly: true
+        status:
+          type: string
+        metrics: {}
+        notes:
+          type: string
+      required:
+      - id
+      - metrics
+      - notes
+      - status
+      - trainedAt
+      - trainedBy
+      - version
+    NizaGlossaryItem:
+      type: object
+      description: 'Contrato `NizaGlossaryItem`: término, clase, descripción y sinónimos.'
+      properties:
+        term:
+          type: string
+        nizaClass:
+          type: integer
+        classDescription:
+          type: string
+        synonyms: {}
+      required:
+      - classDescription
+      - nizaClass
+      - synonyms
+      - term
+    NizaItem:
+      type: object
+      description: |-
+        Forma exacta de `NizaItem` (elemento de la lista `items`).
+
+        Opera sobre dicts del JSONField: las claves internas son snake_case y
+        los nombres de campo camelCase (el renderer los deja intactos).
+      properties:
+        id:
+          type: string
+          description: 'Identificador estable derivado del término (contrato: string).'
+          readOnly: true
+        term:
+          type: string
+        currentClass:
+          type: integer
+        suggestedClass:
+          type: integer
+        confidence:
+          type: number
+          format: double
+        isValid:
+          type: boolean
+        observation:
+          type: string
+      required:
+      - confidence
+      - currentClass
+      - id
+      - isValid
+      - suggestedClass
+      - term
+    NizaValidation:
+      type: object
+      description: Forma exacta de `NizaValidation` (sin id, según el contrato).
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/NizaItem'
+        overallConfidence:
+          type: number
+          format: double
+        allValid:
+          type: boolean
+          description: Todos los términos están correctamente clasificados.
+          readOnly: true
+        summary:
+          type: string
+      required:
+      - allValid
+      - items
+      - overallConfidence
+      - summary
+    OcrBoundingBox:
+      type: object
+      description: Forma exacta de `OcrBoundingBox` (elemento de `boundingBoxes`).
+      properties:
+        field:
+          type: string
+        label:
+          type: string
+        x:
+          type: number
+          format: double
+        y:
+          type: number
+          format: double
+        width:
+          type: number
+          format: double
+        height:
+          type: number
+          format: double
+        confidence:
+          type: number
+          format: double
+      required:
+      - confidence
+      - field
+      - height
+      - label
+      - width
+      - x
+      - y
+    PaginatedAuditEventList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditEvent'
+    PaginatedExamSummaryList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExamSummary'
+    PaginatedUserList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/User'
+    PatchedUserWriteRequest:
+      type: object
+      description: |-
+        Creación/actualización de usuarios (solo ADMIN).
+
+        Los nombres de entrada son snake_case porque el parser camelCase del
+        sistema ya convierte el JSON de entrada (firstName -> first_name); la
+        respuesta se re-cameliza en el renderer (first_name -> firstName).
+      properties:
+        username:
+          type: string
+          minLength: 1
+          title: Nombre de usuario
+          description: 'Requerido. 150 carácteres como máximo. Únicamente letras,
+            dígitos y @/./+/-/_ '
+          pattern: ^[\w.@+-]+$
+          maxLength: 150
+        first_name:
+          type: string
+          minLength: 1
+          maxLength: 150
+        last_name:
+          type: string
+          minLength: 1
+          maxLength: 150
+        email:
+          type: string
+          format: email
+          minLength: 1
+          title: Correo
+          maxLength: 254
+        role:
+          allOf:
+          - $ref: '#/components/schemas/RoleEnum'
+          title: Rol
+        password:
+          type: string
+          writeOnly: true
+        is_active:
+          type: boolean
+          default: true
+    PowerFields:
+      type: object
+      description: Forma exacta de `PowerValidationFields` (dict del JSONField `fields`).
+      properties:
+        holderName:
+          type: string
+        representativeName:
+          type: string
+        powerNumber:
+          type: string
+        powerDate:
+          type: string
+          nullable: true
+        validUntil:
+          type: string
+          nullable: true
+      required:
+      - holderName
+      - powerDate
+      - powerNumber
+      - representativeName
+      - validUntil
+    PowerIssue:
+      type: object
+      description: Forma exacta de `PowerIssue` (elemento de la lista `issues`).
+      properties:
+        field:
+          type: string
+        message:
+          type: string
+        severity:
+          $ref: '#/components/schemas/SeverityEnum'
+      required:
+      - field
+      - message
+      - severity
+    PowerValidation:
+      type: object
+      description: Forma exacta de `PowerValidation` (sin id, según el contrato).
+      properties:
+        documentName:
+          type: string
+        documentUrl:
+          type: string
+          description: URL absoluta del documento o '' si no hay archivo persistido.
+          readOnly: true
+        ocrText:
+          type: string
+        fields:
+          $ref: '#/components/schemas/PowerFields'
+        issues:
+          type: array
+          items:
+            $ref: '#/components/schemas/PowerIssue'
+        boundingBoxes:
+          type: array
+          items:
+            $ref: '#/components/schemas/OcrBoundingBox'
+        ocrConfidence:
+          type: number
+          format: double
+      required:
+      - boundingBoxes
+      - documentName
+      - documentUrl
+      - fields
+      - issues
+      - ocrConfidence
+      - ocrText
+    Representative:
+      type: object
+      description: Contrato `Representative` (powerDate serializa 'YYYY-MM-DD').
+      properties:
+        name:
+          type: string
+          title: Nombre
+          maxLength: 255
+        documentId:
+          type: string
+        firm:
+          type: string
+          title: Firma o bufete
+          maxLength: 255
+        powerNumber:
+          type: string
+        powerDate:
+          type: string
+          format: date
+          nullable: true
+      required:
+      - documentId
+      - name
+      - powerDate
+      - powerNumber
+    RoleEnum:
+      enum:
+      - EXAMINER
+      - SUPERVISOR
+      - ADMIN
+      type: string
+      description: |-
+        * `EXAMINER` - Examinador
+        * `SUPERVISOR` - Supervisor
+        * `ADMIN` - Administrador
+    SeverityEnum:
+      enum:
+      - ERROR
+      - WARNING
+      type: string
+      description: |-
+        * `ERROR` - ERROR
+        * `WARNING` - WARNING
+    SourceEnum:
+      enum:
+      - NATIONAL
+      - INTERNATIONAL
+      type: string
+      description: |-
+        * `NATIONAL` - Nacional
+        * `INTERNATIONAL` - Internacional
+    StatusAc7Enum:
+      enum:
+      - PENDING
+      - QUEUED
+      - IN_ANALYSIS
+      - AI_COMPLETED
+      - IN_REVIEW
+      - APPROVED
+      - REJECTED
+      - OBSERVED
+      type: string
+      description: |-
+        * `PENDING` - Pendiente
+        * `QUEUED` - En cola
+        * `IN_ANALYSIS` - En análisis
+        * `AI_COMPLETED` - Análisis de IA completado
+        * `IN_REVIEW` - En revisión
+        * `APPROVED` - Aprobada
+        * `REJECTED` - Rechazada
+        * `OBSERVED` - Observada
+    TokenRefresh:
+      type: object
+      properties:
+        access:
+          type: string
+          readOnly: true
+        refresh:
+          type: string
+      required:
+      - access
+      - refresh
+    TokenRefreshRequest:
+      type: object
+      properties:
+        refresh:
+          type: string
+          minLength: 1
+      required:
+      - refresh
+    TrademarkSign:
+      type: object
+      description: Contrato `TrademarkSign` construido desde campos dispersos del
+        Exam.
+      properties:
+        name:
+          type: string
+          readOnly: true
+        type:
+          type: string
+        figurativeUrl:
+          type: string
+          nullable: true
+          readOnly: true
+        description:
+          type: string
+      required:
+      - description
+      - figurativeUrl
+      - name
+      - type
+    User:
+      type: object
+      description: Lectura del contrato `User` (camelCase exacto del frontend).
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        username:
+          type: string
+          readOnly: true
+          title: Nombre de usuario
+          description: 'Requerido. 150 carácteres como máximo. Únicamente letras,
+            dígitos y @/./+/-/_ '
+        firstName:
+          type: string
+        lastName:
+          type: string
+        email:
+          type: string
+          format: email
+          readOnly: true
+          title: Correo
+        role:
+          allOf:
+          - $ref: '#/components/schemas/RoleEnum'
+          readOnly: true
+          title: Rol
+        isActive:
+          type: boolean
+        lastLoginAt:
+          type: string
+          format: date-time
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+      required:
+      - createdAt
+      - email
+      - firstName
+      - id
+      - isActive
+      - lastLoginAt
+      - lastName
+      - role
+      - username
+    UserWrite:
+      type: object
+      description: |-
+        Creación/actualización de usuarios (solo ADMIN).
+
+        Los nombres de entrada son snake_case porque el parser camelCase del
+        sistema ya convierte el JSON de entrada (firstName -> first_name); la
+        respuesta se re-cameliza en el renderer (first_name -> firstName).
+      properties:
+        username:
+          type: string
+          title: Nombre de usuario
+          description: 'Requerido. 150 carácteres como máximo. Únicamente letras,
+            dígitos y @/./+/-/_ '
+          pattern: ^[\w.@+-]+$
+          maxLength: 150
+        first_name:
+          type: string
+          maxLength: 150
+        last_name:
+          type: string
+          maxLength: 150
+        email:
+          type: string
+          format: email
+          title: Correo
+          maxLength: 254
+        role:
+          allOf:
+          - $ref: '#/components/schemas/RoleEnum'
+          title: Rol
+        is_active:
+          type: boolean
+          default: true
+      required:
+      - email
+      - first_name
+      - last_name
+      - username
+    UserWriteRequest:
+      type: object
+      description: |-
+        Creación/actualización de usuarios (solo ADMIN).
+
+        Los nombres de entrada son snake_case porque el parser camelCase del
+        sistema ya convierte el JSON de entrada (firstName -> first_name); la
+        respuesta se re-cameliza en el renderer (first_name -> firstName).
+      properties:
+        username:
+          type: string
+          minLength: 1
+          title: Nombre de usuario
+          description: 'Requerido. 150 carácteres como máximo. Únicamente letras,
+            dígitos y @/./+/-/_ '
+          pattern: ^[\w.@+-]+$
+          maxLength: 150
+        first_name:
+          type: string
+          minLength: 1
+          maxLength: 150
+        last_name:
+          type: string
+          minLength: 1
+          maxLength: 150
+        email:
+          type: string
+          format: email
+          minLength: 1
+          title: Correo
+          maxLength: 254
+        role:
+          allOf:
+          - $ref: '#/components/schemas/RoleEnum'
+          title: Rol
+        password:
+          type: string
+          writeOnly: true
+        is_active:
+          type: boolean
+          default: true
+      required:
+      - email
+      - first_name
+      - last_name
+      - username
+  securitySchemes:
+    jwtAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  1716 openapi.yaml
+  2442 openapi.json
+  4158 total
+52
+
+stderr:
+/home/z/my-project/backend/apps/model_registry/views.py:25: Error [RollbackView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/admin_ops/views.py:24: Error [MonitoringView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/admin_ops/views.py:11: Error [RetrainView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/batch/views.py:78: Error [BatchCollectionView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/batch/views.py:55: Error [BatchStatusView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/exams/views.py:58: Error [StartAnalysisView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/audit/views.py:11: Warning [ExamAuditListView]: Failed to obtain model through view's queryset due to raised exception. Prevent this either by setting "queryset = Model.objects.none()" on the view, checking for "getattr(self, "swagger_fake_view", False)" in get_queryset() or by simply using @extend_schema. (Exception: 'exam_id')
+/home/z/my-project/backend/apps/decisions/views.py:13: Error [DecisionView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/dictamen/views.py:42: Error [ExamDraftView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/dictamen/views.py:50: Error [DraftPdfView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/feedback/views.py:13: Error [FeedbackView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/feedback/views.py:25: Error [FeedbackPendingCountView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/interference/views.py:10: Warning [ExamInterferenceListView]: Failed to obtain model through view's queryset due to raised exception. Prevent this either by setting "queryset = Model.objects.none()" on the view, checking for "getattr(self, "swagger_fake_view", False)" in get_queryset() or by simply using @extend_schema. (Exception: 'exam_id')
+/home/z/my-project/backend/apps/common/views.py:18: Error [HealthView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+Warning: enum naming encountered a non-optimally resolvable collision for fields named "status". The same name has been used for multiple choice sets in multiple components. The collision was resolved with "StatusAc7Enum". add an entry to ENUM_NAME_OVERRIDES to fix the naming.
+Warning: operationId "batch_retrieve" has collisions [('/api/v1/batch', 'get'), ('/api/v1/batch/{batch_id}', 'get')]. resolving with numeral suffixes.
+
+Schema generation summary:
+Warnings: 4 (4 unique)
+Errors:   53 (12 unique)
+
+/home/z/my-project/backend/apps/model_registry/views.py:25: Error [RollbackView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/admin_ops/views.py:24: Error [MonitoringView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/admin_ops/views.py:11: Error [RetrainView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/batch/views.py:78: Error [BatchCollectionView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/batch/views.py:55: Error [BatchStatusView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/exams/views.py:58: Error [StartAnalysisView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/audit/views.py:11: Warning [ExamAuditListView]: Failed to obtain model through view's queryset due to raised exception. Prevent this either by setting "queryset = Model.objects.none()" on the view, checking for "getattr(self, "swagger_fake_view", False)" in get_queryset() or by simply using @extend_schema. (Exception: 'exam_id')
+/home/z/my-project/backend/apps/decisions/views.py:13: Error [DecisionView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/dictamen/views.py:42: Error [ExamDraftView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/dictamen/views.py:50: Error [DraftPdfView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/feedback/views.py:13: Error [FeedbackView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/feedback/views.py:25: Error [FeedbackPendingCountView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/interference/views.py:10: Warning [ExamInterferenceListView]: Failed to obtain model through view's queryset due to raised exception. Prevent this either by setting "queryset = Model.objects.none()" on the view, checking for "getattr(self, "swagger_fake_view", False)" in get_queryset() or by simply using @extend_schema. (Exception: 'exam_id')
+/home/z/my-project/backend/apps/common/views.py:18: Error [HealthView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+Warning: enum naming encountered a non-optimally resolvable collision for fields named "status". The same name has been used for multiple choice sets in multiple components. The collision was resolved with "StatusAc7Enum". add an entry to ENUM_NAME_OVERRIDES to fix the naming.
+Warning: operationId "batch_retrieve" has collisions [('/api/v1/batch', 'get'), ('/api/v1/batch/{batch_id}', 'get')]. resolving with numeral suffixes.
+
+Schema generation summary:
+Warnings: 4 (4 unique)
+Errors:   53 (12 unique)
+
+/home/z/my-project/backend/apps/model_registry/views.py:25: Error [RollbackView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/admin_ops/views.py:24: Error [MonitoringView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/admin_ops/views.py:11: Error [RetrainView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/batch/views.py:78: Error [BatchCollectionView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/batch/views.py:55: Error [BatchStatusView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/exams/views.py:58: Error [StartAnalysisView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/audit/views.py:11: Warning [ExamAuditListView]: Failed to obtain model through view's queryset due to raised exception. Prevent this either by setting "queryset = Model.objects.none()" on the view, checking for "getattr(self, "swagger_fake_view", False)" in get_queryset() or by simply using @extend_schema. (Exception: 'exam_id')
+/home/z/my-project/backend/apps/decisions/views.py:13: Error [DecisionView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/dictamen/views.py:42: Error [ExamDraftView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/dictamen/views.py:50: Error [DraftPdfView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/feedback/views.py:13: Error [FeedbackView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/feedback/views.py:25: Error [FeedbackPendingCountView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+/home/z/my-project/backend/apps/interference/views.py:10: Warning [ExamInterferenceListView]: Failed to obtain model through view's queryset due to raised exception. Prevent this either by setting "queryset = Model.objects.none()" on the view, checking for "getattr(self, "swagger_fake_view", False)" in get_queryset() or by simply using @extend_schema. (Exception: 'exam_id')
+/home/z/my-project/backend/apps/common/views.py:18: Error [HealthView]: unable to guess serializer. This is graceful fallback handling for APIViews. Consider using GenericAPIView as view base class, if view is under your control. Either way you may want to add a serializer_class (or method). Ignoring view for now.
+Warning: enum naming encountered a non-optimally resolvable collision for fields named "status". The same name has been used for multiple choice sets in multiple components. The collision was resolved with "StatusAc7Enum". add an entry to ENUM_NAME_OVERRIDES to fix the naming.
+Warning: operationId "batch_retrieve" has collisions [('/api/v1/batch', 'get'), ('/api/v1/batch/{batch_id}', 'get')]. resolving with numeral suffixes.
+
+Schema generation summary:
+Warnings: 4 (4 unique)
+Errors:   53 (12 unique)

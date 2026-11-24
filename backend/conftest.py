@@ -1,0 +1,110 @@
+"""Fixtures globales de pytest para el backend OCPI.
+
+Provee clientes API autenticados por rol y fábricas de dominio. Los tests no
+dependen de orden: cada test crea su propio estado con factory_boy.
+"""
+
+from datetime import timedelta
+
+import pytest
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from apps.accounts.models import Role
+from apps.accounts.tests.factories import UserFactory
+from apps.exams.tests.factories import ExamFactory
+
+
+@pytest.fixture
+def api_client() -> APIClient:
+    """Cliente API sin autenticar."""
+    return APIClient()
+
+
+def _auth_client(user) -> APIClient:  # type: ignore[no-untyped-def]
+    client = APIClient()
+    client.force_authenticate(user=user)
+    return client
+
+
+@pytest.fixture
+def examiner_user(db):  # type: ignore[no-untyped-def]
+    """Usuario EXAMINER de prueba."""
+    return UserFactory(role=Role.EXAMINER, username="examiner_t")
+
+
+@pytest.fixture
+def supervisor_user(db):  # type: ignore[no-untyped-def]
+    """Usuario SUPERVISOR de prueba."""
+    return UserFactory(role=Role.SUPERVISOR, username="supervisor_t")
+
+
+@pytest.fixture
+def admin_user(db):  # type: ignore[no-untyped-def]
+    """Usuario ADMIN de prueba."""
+    return UserFactory(role=Role.ADMIN, username="admin_t")
+
+
+@pytest.fixture
+def examiner_client(examiner_user):  # type: ignore[no-untyped-def]
+    """Cliente autenticado como EXAMINER."""
+    return _auth_client(examiner_user)
+
+
+@pytest.fixture
+def supervisor_client(supervisor_user):  # type: ignore[no-untyped-def]
+    """Cliente autenticado como SUPERVISOR."""
+    return _auth_client(supervisor_user)
+
+
+@pytest.fixture
+def admin_client(admin_user):  # type: ignore[no-untyped-def]
+    """Cliente autenticado como ADMIN."""
+    return _auth_client(admin_user)
+
+
+@pytest.fixture
+def exam(examiner_user):  # type: ignore[no-untyped-def]
+    """Examen con solicitante, apoderado válido (poder anterior) y productos."""
+    return ExamFactory(
+        trademark_name="SOL CARIBE",
+        niza_class=25,
+        products=[("Calzado deportivo", 25), ("Sandalias", 25)],
+    )
+
+
+@pytest.fixture
+def analyzed_exam(exam):  # type: ignore[no-untyped-def]
+    """Examen con el análisis real del stub ejecutado (AI_COMPLETED)."""
+    from apps.common.jobs import create_job
+    from apps.exams.tasks import run_analysis
+
+    run_analysis(str(exam.pk), create_job("Análisis de prueba"))
+    exam.refresh_from_db()
+    return exam
+
+
+@pytest.fixture
+def low_confidence_exam(examiner_user):  # type: ignore[no-untyped-def]
+    """Examen con confianza <70 (verificado empíricamente con el stub).
+
+    'MIEL DORADA' (cl. 30) dispara la heurística de término genérico del stub
+    y la confianza consolidada resultante es 66.4.
+    """
+    return ExamFactory(
+        trademark_name="MIEL DORADA",
+        niza_class=30,
+        products=[("Miel natural", 30)],
+    )
+
+
+@pytest.fixture
+def bad_power_exam(examiner_user):  # type: ignore[no-untyped-def]
+    """Examen con poder POSTERIOR a la presentación (regla 5: issue ERROR)."""
+    return ExamFactory(
+        trademark_name="LUNA NUEVA",
+        niza_class=3,
+        products=[("Cosméticos", 3)],
+        filed_at=timezone.now().date() - timedelta(days=1),
+        representative_power_date=timezone.now().date() + timedelta(days=10),
+    )
