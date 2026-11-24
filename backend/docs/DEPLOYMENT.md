@@ -53,6 +53,19 @@ Servicios: `web` (gunicorn 3 workers), `worker` (celery, concurrency 2),
 - Métricas de negocio: `GET /api/v1/admin/monitoring` (precisión/recall/F1 por versión,
   tasa de aceptación, casos de baja confianza, deriva) — visible en el frontend (ADMIN/SUPERVISOR).
 - Integridad: alertar si `verify_audit_chain` retorna != 0.
+- **Cache del dashboard (Redis, TTL 60 s):** `GET /api/v1/dashboard/summary` sirve un
+  resumen agregado cacheado con key `dashboard:summary:v1` (prefijo `ocpi`). Impacto
+  operativo:
+  - Latencia esperada p95 < 100 ms en caliente; picos de cálculo solo una vez por minuto
+    (1 llamada agrega en SQL; el resto lee de Redis) — no debería verse CPU de BD
+    sostenida por el panel.
+  - Invalidación automática por señal `post_save` de `Exam` y al completar
+    `run_analysis`: tras cambios de estado la primera lectura recalcula (una vez).
+  - Si se vacía Redis (restart/FLUSH), no hay pérdida de datos: solo una recomputación
+    al siguiente GET (p95 medido < 1 s sobre 200k expedientes; ver README §6).
+  - Métrica sugerida para el monitoreo: ratio `GET /dashboard/summary` por minuto debe ser
+    ~1 recomputación por agente activo; > 60 recalculaciones/min indica invalidación
+    masiva (p. ej. carga por lotes) y es esperable durante seeds.
 
 ## 6. Actualizaciones
 

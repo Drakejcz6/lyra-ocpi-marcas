@@ -109,6 +109,11 @@ def run_analysis(self, exam_id: str, job_id: str) -> None:
                 "updated_at",
             ]
         )
+        # Invalidación explícita del panel (belt & braces): el save ya dispara
+        # la señal post_save de apps.dashboard; se refuerza por contrato RNF.
+        from apps.dashboard.services import invalidate_dashboard_cache
+
+        invalidate_dashboard_cache()
         record_audit_event(
             action=AuditAction.ANALYSIS_COMPLETED,
             resource_type="exam",

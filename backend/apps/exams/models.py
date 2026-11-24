@@ -1,16 +1,11 @@
 """Modelos del dominio de exámenes: expediente, partes, productos e historial."""
 
-from typing import TYPE_CHECKING
-
 from django.conf import settings
 from django.db import models
 from django.db.models import Q
 
 from apps.common.fields import AESGCMEncryptedField
 from apps.common.models import TimeStampedModel, UUIDModel
-
-if TYPE_CHECKING:  # pragma: no cover
-    from apps.exams.models import ExamStatusEvent
 
 
 class ExamStatus(models.TextChoices):

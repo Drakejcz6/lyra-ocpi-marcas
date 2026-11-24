@@ -29,6 +29,8 @@ api_v1 = [
     path("", include("apps.model_registry.urls")),
     path("", include("apps.batch.urls")),
     path("", include("apps.glossary.urls")),
+    # ------------------------------------------------------- dashboard --
+    path("", include("apps.dashboard.urls")),
 ]
 
 urlpatterns = [

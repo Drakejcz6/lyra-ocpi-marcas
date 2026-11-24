@@ -39,7 +39,7 @@ jobs:
           python -m pytest -q
           --cov=apps.accounts --cov=apps.exams --cov=apps.decisions
           --cov=apps.feedback --cov=apps.admin_ops --cov=apps.model_registry
-          --cov=apps.audit
+          --cov=apps.audit --cov=apps.dashboard
           --cov-report=term-missing --cov-fail-under=80
 
       - name: OpenAPI (validación del schema)

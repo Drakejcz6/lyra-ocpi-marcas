@@ -15,7 +15,7 @@
                         "name": "page",
                         "required": false,
                         "in": "query",
-                        "description": "Un número de página dentro del conjunto de resultados paginado.",
+                        "description": "A page number within the paginated result set.",
                         "schema": {
                             "type": "integer"
                         }
@@ -24,7 +24,7 @@
                         "name": "pageSize",
                         "required": false,
                         "in": "query",
-                        "description": "Número de resultados a devolver por página.",
+                        "description": "Number of results to return per page.",
                         "schema": {
                             "type": "integer"
                         }
@@ -405,6 +405,33 @@
                 }
             }
         },
+        "/api/v1/dashboard/summary": {
+            "get": {
+                "operationId": "dashboard_summary_retrieve",
+                "description": "Métricas agregadas en SQL sobre todos los expedientes (sin paginar): pendientes, en análisis, baja confianza (<70%), tiempo promedio de resolución, serie semanal (12 semanas ISO) y top 10 clases de Niza. Cache Redis de 60 s invalidada al cambiar el estado de un examen.",
+                "summary": "Resumen agregado del panel del examinador",
+                "tags": [
+                    "dashboard"
+                ],
+                "security": [
+                    {
+                        "jwtAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/DashboardSummaryEnvelope"
+                                }
+                            }
+                        },
+                        "description": ""
+                    }
+                }
+            }
+        },
         "/api/v1/exams": {
             "get": {
                 "operationId": "exams_list",
@@ -443,7 +470,7 @@
                         "name": "page",
                         "required": false,
                         "in": "query",
-                        "description": "Un número de página dentro del conjunto de resultados paginado.",
+                        "description": "A page number within the paginated result set.",
                         "schema": {
                             "type": "integer"
                         }
@@ -452,7 +479,7 @@
                         "name": "pageSize",
                         "required": false,
                         "in": "query",
-                        "description": "Número de resultados a devolver por página.",
+                        "description": "Number of results to return per page.",
                         "schema": {
                             "type": "integer"
                         }
@@ -1176,7 +1203,7 @@
                         "name": "page",
                         "required": false,
                         "in": "query",
-                        "description": "Un número de página dentro del conjunto de resultados paginado.",
+                        "description": "A page number within the paginated result set.",
                         "schema": {
                             "type": "integer"
                         }
@@ -1185,7 +1212,7 @@
                         "name": "pageSize",
                         "required": false,
                         "in": "query",
-                        "description": "Número de resultados a devolver por página.",
+                        "description": "Number of results to return per page.",
                         "schema": {
                             "type": "integer"
                         }
@@ -1269,7 +1296,7 @@
                             "type": "string",
                             "format": "uuid"
                         },
-                        "description": "Un Cadena UUID que identifique este usuario.",
+                        "description": "A UUID string identifying this usuario.",
                         "required": true
                     }
                 ],
@@ -1305,7 +1332,7 @@
                             "type": "string",
                             "format": "uuid"
                         },
-                        "description": "Un Cadena UUID que identifique este usuario.",
+                        "description": "A UUID string identifying this usuario.",
                         "required": true
                     }
                 ],
@@ -1361,7 +1388,7 @@
                             "type": "string",
                             "format": "uuid"
                         },
-                        "description": "Un Cadena UUID que identifique este usuario.",
+                        "description": "A UUID string identifying this usuario.",
                         "required": true
                     }
                 ],
@@ -1416,7 +1443,7 @@
                             "type": "string",
                             "format": "uuid"
                         },
-                        "description": "Un Cadena UUID que identifique este usuario.",
+                        "description": "A UUID string identifying this usuario.",
                         "required": true
                     }
                 ],
@@ -1621,6 +1648,102 @@
                     "processed",
                     "status",
                     "total"
+                ]
+            },
+            "DashboardNizaClassPoint": {
+                "type": "object",
+                "properties": {
+                    "class": {
+                        "type": "integer",
+                        "description": "Clase de Niza (1-45)."
+                    },
+                    "count": {
+                        "type": "integer"
+                    }
+                },
+                "required": [
+                    "class",
+                    "count"
+                ]
+            },
+            "DashboardSummary": {
+                "type": "object",
+                "description": "Resumen del panel: 4 métricas + serie semanal + top de clases Niza.\n\nLos campos son snake_case; el renderer camelCase del proyecto emite las\nclaves del contrato (totalPending, weeklySeries, ...). Las listas internas\nusan claves literales (\"week\"/\"count\" y \"class\"/\"count\") sin guiones bajos,\npor lo que atraviesan el renderer intactas.",
+                "properties": {
+                    "total_pending": {
+                        "type": "integer",
+                        "minimum": 0
+                    },
+                    "total_in_analysis": {
+                        "type": "integer",
+                        "minimum": 0
+                    },
+                    "total_low_confidence": {
+                        "type": "integer",
+                        "minimum": 0
+                    },
+                    "avg_resolution_time_seconds": {
+                        "type": "number",
+                        "format": "double",
+                        "minimum": 0.0
+                    },
+                    "weekly_series": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/DashboardWeeklyPoint"
+                        },
+                        "readOnly": true
+                    },
+                    "by_niza_class": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/DashboardNizaClassPoint"
+                        },
+                        "readOnly": true
+                    },
+                    "last_updated": {
+                        "type": "string",
+                        "readOnly": true
+                    }
+                },
+                "required": [
+                    "avg_resolution_time_seconds",
+                    "by_niza_class",
+                    "last_updated",
+                    "total_in_analysis",
+                    "total_low_confidence",
+                    "total_pending",
+                    "weekly_series"
+                ]
+            },
+            "DashboardSummaryEnvelope": {
+                "type": "object",
+                "description": "Sobre de respuesta del dashboard: {data: DashboardSummary}.",
+                "properties": {
+                    "data": {
+                        "$ref": "#/components/schemas/DashboardSummary"
+                    }
+                },
+                "required": [
+                    "data"
+                ]
+            },
+            "DashboardWeeklyPoint": {
+                "type": "object",
+                "description": "Punto de la serie semanal: {week, count} (claves literales del contrato).",
+                "properties": {
+                    "week": {
+                        "type": "string",
+                        "description": "Semana ISO-8601, p. ej. '2025-W01'."
+                    },
+                    "count": {
+                        "type": "integer",
+                        "description": "Solicitudes presentadas esa semana."
+                    }
+                },
+                "required": [
+                    "count",
+                    "week"
                 ]
             },
             "DecisionEnum": {
@@ -2627,8 +2750,7 @@
                     "username": {
                         "type": "string",
                         "minLength": 1,
-                        "title": "Nombre de usuario",
-                        "description": "Requerido. 150 carácteres como máximo. Únicamente letras, dígitos y @/./+/-/_ ",
+                        "description": "Required. 150 characters or fewer. Letters, digits and @/./+/-/_ only.",
                         "pattern": "^[\\w.@+-]+$",
                         "maxLength": 150
                     },
@@ -2909,8 +3031,7 @@
                     "username": {
                         "type": "string",
                         "readOnly": true,
-                        "title": "Nombre de usuario",
-                        "description": "Requerido. 150 carácteres como máximo. Únicamente letras, dígitos y @/./+/-/_ "
+                        "description": "Required. 150 characters or fewer. Letters, digits and @/./+/-/_ only."
                     },
                     "firstName": {
                         "type": "string"
@@ -2966,8 +3087,7 @@
                 "properties": {
                     "username": {
                         "type": "string",
-                        "title": "Nombre de usuario",
-                        "description": "Requerido. 150 carácteres como máximo. Únicamente letras, dígitos y @/./+/-/_ ",
+                        "description": "Required. 150 characters or fewer. Letters, digits and @/./+/-/_ only.",
                         "pattern": "^[\\w.@+-]+$",
                         "maxLength": 150
                     },
@@ -3012,8 +3132,7 @@
                     "username": {
                         "type": "string",
                         "minLength": 1,
-                        "title": "Nombre de usuario",
-                        "description": "Requerido. 150 carácteres como máximo. Únicamente letras, dígitos y @/./+/-/_ ",
+                        "description": "Required. 150 characters or fewer. Letters, digits and @/./+/-/_ only.",
                         "pattern": "^[\\w.@+-]+$",
                         "maxLength": 150
                     },

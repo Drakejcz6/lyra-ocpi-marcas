@@ -35,6 +35,7 @@ Monolito modular (Service Layer + Selectors), 17 apps con responsabilidad única
 | `model_registry` | Versiones del modelo + rollback con guardia de F1 (>5%) |
 | `batch` | Procesamiento por lotes (multipart o JSON, ≤10 archivos) |
 | `glossary` | Glosario Niza con búsqueda `?q=` |
+| `dashboard` | **Agregación server-side del panel** (GET /dashboard/summary, cache Redis 60 s) |
 
 **Principios:** las vistas solo orquestan HTTP; la lógica vive en `services.py`;
 las consultas complejas en `selectors.py`; los serializers solo validan/serializan;
@@ -109,18 +110,47 @@ TLS 1.3 se termina en el edge (nginx/traefik); Django refuerza HSTS/cookies/SSL 
 ## 5. Tests y calidad
 
 ```bash
-python -m pytest -q                                   # suite completa (140 tests)
+python -m pytest -q                                   # suite completa (150 tests)
+python -m pytest -q -m "not slow"                      # sin el test de rendimiento 200k
 python -m pytest -q --cov=apps.accounts --cov=apps.exams --cov=apps.decisions \
   --cov=apps.feedback --cov=apps.admin_ops --cov=apps.model_registry \
-  --cov=apps.audit --cov-report=term-missing --cov-fail-under=80   # gate ≥80%
+  --cov=apps.audit --cov=apps.dashboard --cov-report=term-missing \
+  --cov-fail-under=80   # gate ≥80% (CI)
 ruff check . && black --check .                       # estilo
 python manage.py spectacular --validate               # schema sin errores
 ```
 
-Cobertura actual de las apps críticas: **82.3%** (gate 80%).
-Cada regla de negocio tiene su test (`business_rule` marker en los casos clave).
+Cobertura actual de las apps críticas: **85.3%** (gate 80%); la app `dashboard`
+está al **100%**. Cada regla de negocio tiene su test (`business_rule` marker en
+los casos clave). El test de rendimiento del dashboard corre dentro de la suite
+marcado `@pytest.mark.slow` (200 000 registros: primera llamada <2 s, cache <100 ms).
 
-## 6. Conexión con el frontend (Next.js ya construido)
+## 6. Dashboard (agregación server-side, hallazgo de revisión cerrado)
+
+El frontend declaraba "4 métricas, gráfico semanal, casos de atención y de baja
+confianza", pero `GET /exams` devuelve `Paginated<ExamSummary>`: computar el
+panel en el cliente sobre 200 000 expedientes exigiría ~2 000 llamadas HTTP
+(violación de RNF1 y RNF03). El hallazgo se cerró con un endpoint agregado:
+
+```
+GET /api/v1/dashboard/summary        (IsAuthenticated + IsExaminerOrAbove)
+→ {"data": {totalPending, totalInAnalysis, totalLowConfidence,
+            avgResolutionTimeSeconds, weeklySeries[12], byNizaClass[≤10],
+            lastUpdated}}
+```
+
+- **Todo en SQL** (`annotate/values/aggregate`): cero filas de examen llegan a
+  Python; solo los cubos agregados (≤ 12 + 10 filas). 4 consultas en total.
+- **Cache Redis 60 s** con key `dashboard:summary:v1`; invalidación por señal
+  `post_save` de `Exam` + invalidación explícita al terminar `run_analysis`.
+- **Rendimiento medido** (test `dashboard_performance_200k`, SQLite en memoria):
+  primera llamada **920 ms**, segunda **1.4 ms** con cache (límites: 2 s / 100 ms).
+- Definiciones de cada métrica y el sobre `{data: ...}` quedan en
+  `openapi.yaml` (componentes `DashboardSummary`, `DashboardWeeklyPoint`,
+  `DashboardNizaClassPoint`) y en el tipo TS `src/shared/types/dashboard.ts`
+  del frontend (listo para el hook `useDashboardSummary`).
+
+## 7. Conexión con el frontend (Next.js ya construido)
 
 El frontend tiene el mismo contrato; para pasar de mocks a Django real **sin tocar
 componentes**:
@@ -138,10 +168,12 @@ NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
   pestañas Interferencias/Niza/Distintividad/Documentación → dictamen (generar/editar/PDF) →
   decisión accept/correct/reject con justificación → feedback → auditoría →
   re-entrenamiento/rollback (admin) → lote → glosario.
-- El dashboard del frontend agrega métricas desde `GET /exams` (TODO del propio cliente
-  HTTP; el backend no inventa endpoints fuera del contrato).
+- El dashboard del frontend conserva su comportamiento anterior (agrega desde
+  `GET /exams`); el contrato del nuevo endpoint ya está listo en
+  `shared/types/dashboard.ts` — migrarlo es solo añadir `useDashboardSummary`
+  y apuntar `dashboard.metrics()` a `GET /dashboard/summary` (sin tocar componentes).
 
-## 7. Reglas de negocio (backend, no solo UI)
+## 8. Reglas de negocio (backend, no solo UI)
 
 | # | Regla | Implementación | Tests |
 |---|---|---|---|
@@ -156,13 +188,13 @@ NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
 | 9 | Sin decisión si el análisis no está completo (409 `ANALYSIS_INCOMPLETE`) | `decisions.services` | `test_decisions` |
 | 10 | Sin dictamen aprobatorio si el poder es inválido (409 `POWER_INVALID`) | `decisions.services` + `dictamen.services.export_pdf` | `test_decisions`, `test_dictamen` |
 
-## 8. Integrar el modelo de IA real
+## 9. Integrar el modelo de IA real
 
 `AI_ENGINE_CLASS` apunta a cualquier clase que implemente
 `apps.ai_engine.interfaces.AIEngine` (5 métodos + DTOs). Guía completa para el
 equipo de ML: **docs/REAL_AI_ENGINE.md**. No se toca DRF.
 
-## 9. OpenAPI
+## 10. OpenAPI
 
 ```bash
 python manage.py spectacular --validate               # gate CI
@@ -174,23 +206,25 @@ npx @redocly/cli lint openapi.yaml                    # opcional
 `openapi.yaml` (OAS **3.1.0**, seguridad `jwtAuth`) está versionado en el repo
 como fuente de verdad del contrato compartido con el frontend.
 
-## 10. Comandos de gestión
+## 11. Comandos de gestión
 
 | Comando | Uso |
 |---|---|
 | `seed_demo` | Datos demo completos (idempotente; `--force` recrea) |
 | `verify_audit_chain` | Verifica la cadena de auditoría (exit 1 si está alterada; útil para cron) |
 
-## 11. TODO(backend) documentados
+## 12. TODO(backend) documentados
 
 - `apps/ai_engine/stub.py`: placeholder determinista del fine-tuning (el equipo ML lo reemplaza).
 - `apps/trademarks`: registro de referencia sin endpoints (contrato del frontend no lo exige).
 - PDF: si WeasyPrint no está instalado en el host, `GET /exams/{id}/draft/pdf` responde 501 con
   mensaje claro (en Docker sí está incluido).
 
-## 12. Criterios de aceptación
+## 13. Criterios de aceptación
 
-- [x] `pytest` verde (140) y cobertura ≥80% en apps críticas (82.3%).
+- [x] `pytest` verde (150) y cobertura ≥80% en apps críticas (85.3%; dashboard 100%).
+- [x] `GET /api/v1/dashboard/summary` responde 200 con el shape exacto y 401 anónimo (verificado en vivo).
+- [x] `dashboard_performance_200k`: primera llamada <2 s (920 ms), cache <100 ms (1.4 ms).
 - [x] `spectacular --validate` sin errores/advertencias (OAS 3.1.0).
 - [x] Reglas de negocio 1-10 cubiertas por tests.
 - [x] Sin `print`, sin secretos en código, sin `any`-equivalente (type hints + mypy config).

@@ -46,6 +46,7 @@ testpaths = ["apps"]
 addopts = "-ra --strict-markers"
 markers = [
     "business_rule: pruebas de reglas de negocio del examen sustantivo",
+    "slow: pruebas de rendimiento con volumen masivo (200k registros; excluir con -m 'not slow')",
 ]
 
 # ------------------------------------------------------------------- ruff ---
