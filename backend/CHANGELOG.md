@@ -3,6 +3,63 @@
 Formato: [Hallazgo/épica] — fecha (ISO-8601). Convención de versiones: el
 contrato se versiona en `openapi.yaml` (`info.version`, APP_VERSION).
 
+## [1.6.0] — 2026-11-25 — Allowlist anti-RCE para AI_ENGINE_CLASS + hardening de permisos del .env (tarea de revisión senior)
+
+### Añadido
+- `apps/ai_engine/registry.py`: constante **`AI_ENGINE_ALLOWLIST`**
+  (`frozenset` con `apps.ai_engine.stub.StubAIEngine` y
+  `apps.ai_engine.real.RealAIEngine`). `get_ai_engine()` valida
+  `AI_ENGINE_CLASS` CONTRA LA ALLOWLIST **ANTES** de `import_string` — una
+  ruta no registrada jamás se importa (importar código de módulo de una ruta
+  manipulada del `.env`, p. ej. `os.system`, es RCE en el worker Celery/
+  gunicorn); el error `ImproperlyConfigured` lista las rutas permitidas.
+- Override **`AI_ENGINE_ALLOWLIST_OVERRIDE`** (env, coma-separada, leída en
+  `base.py`) que suma rutas a la allowlist **solo con `DEBUG=true`**
+  (desarrollo/pruebas). En producción se ignora con warning en el log
+  (`ocpi.ai_engine`): `DEBUG` es `False` hardcodeado en `prod.py`, así que un
+  atacante con el `.env` comprometido no puede abrirse una segunda puerta por
+  env var (elección declarada frente a la alternativa "segunda env var de
+  consentimiento", que comparte el mismo vector de ataque).
+- **Fail-fast de producción** en `config/settings/prod.py`: si
+  `AI_ENGINE_CLASS` no está en la allowlist base, el arranque de
+  worker/gunicorn falla con `ImproperlyConfigured` (la configuración
+  comprometida no se despliega; verificado en vivo: `os.system` no arranca,
+  el stub sí).
+- `docker/entrypoint.sh`: verificación de permisos del `.env` al arranque —
+  con `DEBUG=false` y el archivo presente con permisos != 600 emite warning
+  claro a stderr con la corrección (`chmod 600 .env && chown root:root .env`);
+  si `DEBUG` no está exportado lo extrae del propio `.env` (cubre bare-metal).
+  En compose el `.env` no viaja en la imagen (`.dockerignore`), por lo que la
+  verificación aplica a despliegues bare-metal/bind-mounts. Verificado en 4
+  casos (644+prod -> warning; 600+prod -> silencio; dev -> silencio; DEBUG
+  solo en archivo -> warning).
+- Tests `apps/ai_engine/tests/test_ai_engine_registry.py` (5): `test_stub_allowed`,
+  `test_real_allowed` (mockea el módulo `apps.ai_engine.real` en `sys.modules`
+  para ejercitar la ruta EXACTA de producción: allowlist -> import_string ->
+  isinstance), `test_arbitrary_class_rejected` (`os.system` -> `Improperly
+  Configured` y `import_string.assert_not_called()`: el gate precede al import),
+  `test_override_allows_custom` (DEBUG=true -> instancia OK) y
+  `test_override_respected_only_in_test_env` (DEBUG=false -> rechaza + warning
+  "se IGNORA" en el log). Suite: 194 -> 199.
+- `.env.example`: `AI_ENGINE_CLASS` documentado con la allowlist y nueva
+  `AI_ENGINE_ALLOWLIST_OVERRIDE` (advertencia: solo tests/dev, nunca despliegue).
+
+### Cambiado
+- `docs/REAL_AI_ENGINE.md` §2 renombrado a "Registro del motor (allowlist
+  obligatoria)": registrar la ruta en `AI_ENGINE_ALLOWLIST` vía PR es el paso
+  previo de la integración; checklist §6 con el nuevo ítem.
+- `README.md` §11.1 (nueva, "Seguridad de AI_ENGINE_CLASS": 4 capas),
+  tabla de variables de entorno y §15 criterios de aceptación.
+- `docs/DEPLOYMENT.md`: checklist de seguridad con allowlist y permisos;
+  nueva §4.5 "Permisos de archivos sensibles" (chmod 600, chown root,
+  lectura solo por el proceso, verificación `stat`, `.env` excluido de la
+  imagen, dumps `pg_dump` 600, rotación post-incidente).
+
+### Contrato
+- `openapi.yaml` SIN cambios (no hay endpoint ni serializer nuevo):
+  `python manage.py spectacular --settings config.settings.test --validate`
+  sin errores. Contrato del frontend intacto.
+
 ## [1.5.0] — 2026-11-25 — Rotación segura de la clave PII con keyring multi-versión (hallazgo 5 de revisión senior)
 
 ### Añadido

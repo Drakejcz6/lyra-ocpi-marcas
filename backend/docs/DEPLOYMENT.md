@@ -34,6 +34,11 @@ Servicios: `web` (gunicorn 3 workers), `worker` (celery, concurrency 2),
       `SECURE_SSL_REDIRECT` (prod).
 - [x] Cabecera `X-Forwarded-Proto` confiable solo tras el proxy (`SECURE_PROXY_SSL_HEADER`).
 - [x] Sin secretos en código: todo por entorno; `.env` fuera del repo.
+- [x] Allowlist anti-RCE para `AI_ENGINE_CLASS`: `get_ai_engine()` valida la ruta
+      contra `AI_ENGINE_ALLOWLIST` ANTES de importarla; override por env var solo
+      con `DEBUG=true`; fail-fast de producción al arrancar (README §11.1).
+- [x] Permisos de archivos sensibles verificados al arranque (`docker/entrypoint.sh`
+      advierte si `.env` no es 600 con `DEBUG=false`; checklist completo en §4.5).
 - [x] Idempotencia de escritura: `Idempotency-Key` obligatoria en `POST /decision`,
       `/feedback` y `/batch` (opcional en `/analysis`, `/retrain`, `/rollback`);
       respuestas 2xx cacheadas 24 h y reenvíos marcados con `X-Idempotent-Replay`.
@@ -230,6 +235,37 @@ PII_KEY_VERSION_CURRENT=<N+1>
   generación vigente antes de volver a rotar (el dry-run del paso 3 lo
   verifica con el inventario por generación).
 - `rotate_pii_key --dry-run` es seguro en producción (solo lecturas).
+
+### 4.5 Permisos de archivos sensibles (checklist de hardening)
+
+El `.env` concentra los secretos (`SECRET_KEY`, `PII_ENCRYPTION_KEY*`) y un
+punto de ejecución de código (`AI_ENGINE_CLASS`, mitigado con allowlist:
+README §11.1). Su lectura no autorizada es el paso previo de varios vectores,
+así que el archivo es un activo sensible con permisos mínimos:
+
+- **Permisos obligatorios en el host de despliegue** (bare-metal/virtualenv o
+  repo montado): `chmod 600 .env && chown root:root .env` — lectura/escritura
+  solo para root y para el proceso de la app vía su cuenta de servicio
+  (en el contenedor el proceso corre como usuario no-root `ocpi`, UID 1000).
+- **Verificación** (debe responder `-rw------- root root`):
+  `stat -c "%a %U:%G" .env`
+- **El image build NO incluye el `.env`** (`.dockerignore` lo excluye): en
+  compose las variables llegan por `env_file:` al entorno del proceso, no como
+  archivo — mantener esa separación; nunca copiar el `.env` dentro de la
+  imagen ni a un volumen compartido.
+- **Verificación automática**: `docker/entrypoint.sh` emite un warning claro
+  en los logs si con `DEBUG=false` el `.env` existe y no es `600` (cubre
+  despliegues bare-metal y bind-mounts; en compose el archivo no viaja y no
+  hay nada que verificar). Tratar el warning como incidencia prioritaria.
+- **Resto de archivos sensibles**: `media/` (poderes notariales con PII) y
+  `pgdata` pertenecen a los contenedores con volúmenes dedicados — no exponer
+  por NFS/Samba a usuarios que no sean el servicio de backup institucional;
+  los dumps `pg_dump` en el host con `chmod 600` y borrado seguro tras la
+  restauración.
+- **Rotación post-incidente**: si el `.env` pudo ser leído por un tercero,
+  rotar `SECRET_KEY` y `PII_ENCRYPTION_KEY` (procedimiento §4.4) y re-desplegar;
+  la allowlist de `AI_ENGINE_CLASS` garantiza que incluso una manipulación del
+  archivo no convertida en PR no puede introducir una ruta de motor arbitraria.
 
 ## 5. Monitoreo
 

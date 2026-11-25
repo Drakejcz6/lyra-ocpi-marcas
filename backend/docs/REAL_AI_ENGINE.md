@@ -22,15 +22,38 @@ class AIEngine(ABC):
   (`save_interferences`, `save_niza_validation`, `save_distinctiveness`,
   `run_power_validation`). El motor NUNCA escribe en la base de datos.
 
-## 2. Registro del motor
+## 2. Registro del motor (allowlist obligatoria)
 
 ```bash
 # .env
 AI_ENGINE_CLASS=apps.ai_engine.real.RealAIEngine   # default: apps.ai_engine.stub.StubAIEngine
 ```
 
-`apps.ai_engine.registry.get_ai_engine()` instancia la clase por `import_string`
-y valida que implemente `AIEngine`. Recomendaciones:
+`apps.ai_engine.registry.get_ai_engine()` valida la ruta contra la allowlist
+anti-RCE ANTES de importarla y luego comprueba que implemente `AIEngine`.
+**Paso previo obligatorio de la integración**: añadir la ruta exacta de la
+clase a la constante en `apps/ai_engine/registry.py` (PR de código; en
+producción las variables de entorno NO pueden ampliar la lista):
+
+```python
+# apps/ai_engine/registry.py
+AI_ENGINE_ALLOWLIST: Final[frozenset[str]] = frozenset(
+    {
+        "apps.ai_engine.stub.StubAIEngine",
+        "apps.ai_engine.real.RealAIEngine",   # <- registrada por defecto
+    }
+)
+```
+
+Si `AI_ENGINE_CLASS` apunta a una ruta fuera de la allowlist, el arranque de
+producción falla con `ImproperlyConfigured` (fail-fast en
+`config/settings/prod.py`) y en runtime `get_ai_engine()` rechaza la ruta sin
+importarla — esto es deliberado: `import_string` sobre una ruta manipulada del
+`.env` es un vector de ejecución remota de código (RCE). Para dobles del motor
+en pruebas existe `AI_ENGINE_ALLOWLIST_OVERRIDE` (coma-separada), pero solo se
+honra con `DEBUG=true`. Detalles: README §11.1.
+
+Recomendaciones:
 
 - Crea el módulo `apps/ai_engine/real.py` (o un paquete aparte importable) con
   tu clase `RealAIEngine`.
@@ -81,9 +104,11 @@ y valida que implemente `AIEngine`. Recomendaciones:
 ## 6. Checklist de integración
 
 - [ ] Clase `RealAIEngine` implementa los 5 métodos con type hints y docstrings.
+- [ ] Ruta de la clase registrada en `AI_ENGINE_ALLOWLIST` (`apps/ai_engine/registry.py`) — sin este paso el arranque de prod falla con `ImproperlyConfigured` (README §11.1).
 - [ ] Determinismo controlado: versiones del modelo fijadas por `MODEL_VERSION`.
 - [ ] Latencia bajo control (el job reporta progreso al cache Redis).
 - [ ] Explicaciones por criterio en español para cada interferencia y para Niza/distintividad.
 - [ ] `ocr_power` respeta la regla: `fecha_otorgamiento >= fecha_presentacion` ⇒ issue `ERROR`.
 - [ ] Tests de integración del motor (mockeando pesos) en `apps/ai_engine/tests/`.
-- [ ] Cambio de entorno: solo se modifica `AI_ENGINE_CLASS` en `.env` — cero cambios DRF.
+- [ ] Cambio de entorno: solo se modifica `AI_ENGINE_CLASS` en `.env` — cero cambios DRF
+      (la clase debe estar ya en la allowlist; ver §2 y README §11.1).

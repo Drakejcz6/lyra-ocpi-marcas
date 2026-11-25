@@ -86,7 +86,8 @@ python manage.py runserver    # http://localhost:8000/api/v1/health
 | `REDIS_URL` | Broker Celery y cache; vacío → LocMem + broker en memoria |
 | `CELERY_TASK_ALWAYS_EAGER` | `true`: tareas inline (desarrollo sin worker) |
 | `CORS_ALLOWED_ORIGINS` | Orígenes del frontend Next.js |
-| `AI_ENGINE_CLASS` | Clase que implementa `AIEngine` (default: stub) |
+| `AI_ENGINE_CLASS` | Clase que implementa `AIEngine` (default: stub). **Solo se aceptan rutas en `AI_ENGINE_ALLOWLIST`** (allowlist anti-RCE, ver §11.1) |
+| `AI_ENGINE_ALLOWLIST_OVERRIDE` | Override coma-separada de la allowlist del motor de IA — **solo desarrollo/pruebas** (se honra únicamente con `DEBUG=true`; en prod se ignora con warning). Ver §11.1 |
 | `AI_STUB_LATENCY` | Latencia simulada del stub (segundos) |
 | `PII_ENCRYPTION_KEY` | Clave AES-256 (32 bytes b64) para PII en reposo (generación v1 / compatibilidad). `python -c "import os,base64; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"` |
 | `PII_ENCRYPTION_KEY_CURRENT` / `PII_ENCRYPTION_KEY_PREVIOUS` / `PII_KEY_VERSION_CURRENT` | Keyring multi-versión de PII (hallazgo 5): clave vigente, clave anterior (N-1, solo convivencia) y generación vigente N. Procedimiento de rotación: DEPLOYMENT §4.4 |
@@ -111,7 +112,7 @@ TLS 1.3 se termina en el edge (nginx/traefik); Django refuerza HSTS/cookies/SSL 
 ## 5. Tests y calidad
 
 ```bash
-python -m pytest -q                                   # suite completa sobre PostgreSQL 16 REAL (pgserver embebido; 194 tests)
+python -m pytest -q                                   # suite completa sobre PostgreSQL 16 REAL (pgserver embebido; 199 tests)
 python -m pytest -q -m "not slow"                      # sin el test de rendimiento 200k
 OCPI_TEST_SQLITE=1 python -m pytest -q                 # carril SQLite rápido (5 postgres_only se saltan; guardas de portabilidad activas)
 TEST_DATABASE_URL=postgres://ocpi:ocpi@localhost:5432/ocpi python -m pytest -q   # PostgreSQL externa (docker compose up -d db)
@@ -316,6 +317,30 @@ NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
 `apps.ai_engine.interfaces.AIEngine` (5 métodos + DTOs). Guía completa para el
 equipo de ML: **docs/REAL_AI_ENGINE.md**. No se toca DRF.
 
+### 11.1 Seguridad de `AI_ENGINE_CLASS` (allowlist anti-RCE)
+
+`get_ai_engine()` instancia la clase por `import_string`, y **importar una ruta
+ejecuta su código de módulo**: sin control, un `.env` comprometido podría apuntar
+`AI_ENGINE_CLASS=os.system` y ejecutar código arbitrario en el worker Celery o
+en gunicorn. Mitigación en 4 capas (`apps/ai_engine/registry.py`):
+
+| Capa | Mecanismo | Qué bloquea |
+|---|---|---|
+| 1. Allowlist antes del import | `AI_ENGINE_ALLOWLIST = frozenset({"apps.ai_engine.stub.StubAIEngine", "apps.ai_engine.real.RealAIEngine"})` | `get_ai_engine()` valida la ruta **ANTES** de `import_string`: una ruta no registrada **jamás se importa** (error `ImproperlyConfigured` con la lista permitida) |
+| 2. Override solo en dev/pruebas | `AI_ENGINE_ALLOWLIST_OVERRIDE` (env, coma-separada) se suma a la allowlist **solo con `DEBUG=true`** | En prod (`DEBUG` es `False` hardcodeado en `config/settings/prod.py`) el override se **ignora con warning**: quien comprometa el `.env` no puede abrirse una segunda puerta por env var |
+| 3. Fail-fast de producción | `config/settings/prod.py` valida al cargar settings | Un `.env` manipulado no arranca el worker/gunicorn: el despliegue falla en el boot, no en el primer análisis |
+| 4. Validación de interfaz | `isinstance(engine, AIEngine)` tras el import | Rutas permitidas que no implementen la ABC (defensa en profundidad) |
+
+- **Para producción la extensión es por código, no por entorno**: el PR de
+  integración del motor real registra la clase en `AI_ENGINE_ALLOWLIST`
+  (paso previo documentado en `docs/REAL_AI_ENGINE.md` §2).
+- `AI_ENGINE_ALLOWLIST_OVERRIDE` existe **solo para dobles del motor en la
+  suite de pruebas y prototipos locales** (`DEBUG=true`): nunca usarla como
+  mecanismo de despliegue.
+- Los permisos del `.env` (lectura 600, dueño root) son la capa preventiva
+  complementaria: ver `docs/DEPLOYMENT.md` §4.5 y el warning del
+  `docker/entrypoint.sh` cuando en prod el archivo tiene permisos laxos.
+
 ## 12. OpenAPI
 
 ```bash
@@ -345,7 +370,8 @@ como fuente de verdad del contrato compartido con el frontend.
 
 ## 15. Criterios de aceptación
 
-- [x] `pytest` verde sobre **PostgreSQL 16 real** por defecto (194 tests = 179 + 6 guardas de portabilidad + 9 de rotación de PII, incluidos los 5 `postgres_only`) y carril SQLite rápido explícito (`OCPI_TEST_SQLITE=1`: 188 passed + 6 skips justificados); cobertura ≥80% en apps críticas.
+- [x] `pytest` verde sobre **PostgreSQL 16 real** por defecto (199 tests = 194 + 5 de la allowlist anti-RCE del motor de IA, incluidos los 5 `postgres_only`) y carril SQLite rápido explícito (`OCPI_TEST_SQLITE=1`); cobertura ≥80% en apps críticas.
+- [x] Allowlist anti-RCE para `AI_ENGINE_CLASS` (§11.1): ruta fuera de `AI_ENGINE_ALLOWLIST` → `ImproperlyConfigured` SIN importar (5 tests, incluido el override ignorado en prod-like); fail-fast verificado en `config.settings.prod` (os.system no arranca; stub sí).
 - [x] Hallazgo 4 cerrado: informe docs/APPS_AUDIT_DB_COMPAT.md (0 features PG no portables), guardas de portabilidad ejecutables, CI con service container PostgreSQL 16 (job autoritativo) + carril SQLite.
 - [x] Hallazgo 5 cerrado: rotación de clave PII verificada (6 tests obligatorios + legacy/backfill/descubrimiento; `rotate_pii_key --dry-run` y `--new-key` verdes en ambos carriles; procedimiento operativo en DEPLOYMENT §4.4; evento `PII_KEY_ROTATED` en auditoría).
 - [x] Triggers append-only creados en migración reversible; UPDATE/DELETE sobre audit devuelven `DatabaseError` en PG real (verificado con pgserver).

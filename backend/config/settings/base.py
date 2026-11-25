@@ -241,7 +241,13 @@ CELERY_BEAT_SCHEDULE = {
 
 # --------------------------------------------------------- IA desacoplada ----
 # Clase que implementa apps.ai_engine.interfaces.AIEngine.
+# Mitigación RCE (revisión senior): get_ai_engine() valida la ruta contra
+# AI_ENGINE_ALLOWLIST ANTES de importarla (apps/ai_engine/registry.py).
 AI_ENGINE_CLASS = env("AI_ENGINE_CLASS", default="apps.ai_engine.stub.StubAIEngine")
+# Override de la allowlist SOLO para desarrollo/pruebas (coma-separada). Se
+# honra únicamente con DEBUG=true; en producción (DEBUG=false hardcodeado en
+# prod.py) se ignora con warning. Nunca usar como mecanismo de despliegue.
+AI_ENGINE_ALLOWLIST_OVERRIDE = env.list("AI_ENGINE_ALLOWLIST_OVERRIDE", default=[])
 AI_STUB_LATENCY = env.float("AI_STUB_LATENCY", default=0.15)
 
 # ------------------------------------------------- cifrado de PII (AES-256) --
