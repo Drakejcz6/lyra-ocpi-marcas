@@ -48,7 +48,7 @@ addopts = "-ra --strict-markers"
 markers = [
     "business_rule: pruebas de reglas de negocio del examen sustantivo",
     "slow: pruebas de rendimiento con volumen masivo (200k registros; excluir con -m 'not slow')",
-    "postgres_only: pruebas que requieren PostgreSQL real (triggers append-only de auditoría; se saltan en la suite SQLite, ver hallazgo 4)",
+    "postgres_only: pruebas vendor-específicas de PostgreSQL (triggers append-only de auditoría); corren SIEMPRE en la suite por defecto (PostgreSQL real, hallazgo 4) y solo se saltan en el carril SQLite (OCPI_TEST_SQLITE=1)",
 ]
 
 # ------------------------------------------------------------------- ruff ---

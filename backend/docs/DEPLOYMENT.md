@@ -125,6 +125,39 @@ WHERE grantee = 'ocpi_app' AND table_name = 'audit_auditevent'
   reservarse al DBA institucional y el rol de la app nunca debe ser
   superusuario (default del compose solo para desarrollo).
 
+### 4.3 Índices y consultas: nota de base de datos (hallazgo 4)
+
+El informe de compatibilidad (docs/APPS_AUDIT_DB_COMPAT.md) certificó que el
+esquema es 100% portable SQLite/PostgreSQL: **no hay ArrayField, HStoreField,
+GinIndex ni ningún índice de `django.contrib.postgres`**; los 16 JSONField se
+usan solo como almacenamiento de resultados (IA/auditoría/lotes), sin
+consultas por claves. Implicaciones operativas:
+
+- **Índices en producción**: solo B-tree estándar (`models.Index`,
+  `db_index=True`, constraints parciales `UNIQUE ... WHERE`). No requiere
+  mantenimiento especial (autovacuum por defecto basta para el volumen
+  esperado: cientos de miles de expedientes).
+- **Si algún día se consultara por claves JSON** (p. ej. filtrar
+  `interference.similarity_types`): PostgreSQL exige `GinIndex` sobre la
+  columna jsonb y SQLite no lo soporta — es la divergencia que la guarda
+  `test_no_divergent_json_or_array_lookups_in_source` bloquea. La regla del
+  proyecto: búsquedas de texto libre por `search_text` denormalizado +
+  `icontains` (patrón `glossary`, con `fold_text` para acentos), nunca por
+  claves JSON.
+- **Collation**: `icontains`/`ORDER BY` en PostgreSQL dependen del locale de
+  la BD (compose: default C.UTF-8 del alpine). Las búsquedas orientadas a
+  usuarios pasan por texto plegado (`fold_text`): el locale no altera
+  resultados. Al crear la BD de producción con `createdb`/initdb, dejar el
+  locale por defecto del contenedor y NO usar `C` explícito si se planea
+  ordenar alfabéticamente en español.
+- **Tests = producción**: la suite corre por defecto sobre PostgreSQL 16 real
+  (pgserver embebido bajo pytest; service container en CI). Las migraciones y
+  triggers que se validan en cada push son exactamente los de producción;
+  no existe un dialecto "de pruebas" distinto.
+- La guard `test_default_test_vendor_is_postgresql` falla si la suite por
+  defecto dejara de correr sobre PostgreSQL (regresión silenciosa del
+  entorno de pruebas).
+
 ## 5. Monitoreo
 
 - Healthcheck Docker: `GET /api/v1/health` (ya configurado en el compose/Dockerfile).

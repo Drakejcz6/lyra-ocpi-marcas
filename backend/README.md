@@ -110,22 +110,54 @@ TLS 1.3 se termina en el edge (nginx/traefik); Django refuerza HSTS/cookies/SSL 
 ## 5. Tests y calidad
 
 ```bash
-python -m pytest -q                                   # suite completa (179 tests; 5 postgres_only se saltan en SQLite)
+python -m pytest -q                                   # suite completa sobre PostgreSQL 16 REAL (pgserver embebido; 185 tests)
 python -m pytest -q -m "not slow"                      # sin el test de rendimiento 200k
-python -m pytest -q -m postgres_only                   # solo pruebas vendor PostgreSQL (ver §8)
-python scripts/pgtest_server.py apps/audit            # apps/audit contra PostgreSQL 16 REAL embebido
+OCPI_TEST_SQLITE=1 python -m pytest -q                 # carril SQLite rápido (5 postgres_only se saltan; guardas de portabilidad activas)
+TEST_DATABASE_URL=postgres://ocpi:ocpi@localhost:5432/ocpi python -m pytest -q   # PostgreSQL externa (docker compose up -d db)
+python -m pytest -q -m postgres_only                   # solo pruebas vendor PostgreSQL (triggers append-only, ver §8)
+python -m pytest -q apps/common/tests/test_db_portability.py   # guardas de portabilidad (corren en TODOS los carriles)
 python -m pytest -q --cov=apps.accounts --cov=apps.exams --cov=apps.decisions \
   --cov=apps.feedback --cov=apps.admin_ops --cov=apps.model_registry \
   --cov=apps.audit --cov=apps.dashboard --cov-report=term-missing \
-  --cov-fail-under=80   # gate ≥80% (CI)
-ruff check . && black --check .                       # estilo
+  --cov-fail-under=80   # gate ≥80% (CI, sobre PostgreSQL)
+ruff check . && black --check . && mypy                # estilo + tipos
 python manage.py spectacular --validate               # schema sin errores
 ```
 
 Cobertura actual de las apps críticas: **85.3%** (gate 80%); la app `dashboard`
 está al **100%**. Cada regla de negocio tiene su test (`business_rule` marker en
 los casos clave). El test de rendimiento del dashboard corre dentro de la suite
-marcado `@pytest.mark.slow` (200 000 registros: primera llamada <2 s, cache <100 ms).
+marcado `@pytest.mark.slow` (200 000 registros: primera llamada <2 s, cache <100 ms;
+excluido en CI por estabilidad de tiempos, igual que en los hallazgos previos).
+
+### 5.1 Base de datos en tests (decisión del hallazgo 4)
+
+**Los tests corren sobre la MISMA base de datos que producción.** El informe de
+auditoría (docs/APPS_AUDIT_DB_COMPAT.md) certificó que el esquema es 100%
+portable (0 ArrayField/HStoreField/GinIndex/contrib.postgres; 16 JSONField usados
+solo como almacenamiento), así que no había nada que migrar: el riesgo real era
+que SQLite valide MENOS que PostgreSQL (triggers append-only ausentes,
+`select_for_update` no-op, collation distinta). Por eso:
+
+| Carril | Comando | Qué valida |
+|---|---|---|
+| **PostgreSQL 16 real** (autoritativo, por defecto) | `pytest` | Suite completa + triggers del hallazgo 3 + locks de fila del hallazgo 2. Sin docker: pgserver embebido (pgdata `/tmp/ocpi-pgtest`) se arranca/reutiliza automáticamente |
+| PostgreSQL externa (CI / intranet) | `TEST_DATABASE_URL=... pytest` | Idem, contra el service container `postgres:16` de CI o la BD de la intranet |
+| SQLite rápido (explícito) | `OCPI_TEST_SQLITE=1 pytest` | Portabilidad del modelo; los tests `postgres_only` se saltan con justificación |
+
+- La resolución del vendor vive en `config/__init__.py` (se ejecuta siempre
+  antes de `config.settings.*`; sin efectos fuera de pytest: mypy y manage.py
+  no arrancan PostgreSQL).
+- Guardas de portabilidad ejecutables (`apps/common/tests/test_db_portability.py`):
+  fallan si alguien reintroduce campos/índices de `django.contrib.postgres`,
+  lookups JSON divergentes (`payload__contains`), o si la suite por defecto
+  dejara de correr sobre PostgreSQL.
+- Los tests que simulan al atacante de máximos privilegios (`test_audit_chain.py`)
+  usan `session_replication_role = replica` (solo superusuario PG) y corren
+  sobre PostgreSQL real en cada corrida.
+- Limitaciones declaradas del carril SQLite (residuales, aceptadas): collation
+  de LIKE/ORDER BY solo pliega ASCII, `select_for_update` no-op, triggers
+  plpgsql no aplican. La suite PostgreSQL es la fuente de verdad; SQLite nunca.
 
 ## 6. Dashboard (agregación server-side, hallazgo de revisión cerrado)
 
@@ -224,17 +256,18 @@ o al accidente que la anterior no cubre):
   físicamente; el borrado es lógico (`is_active=False`) y el admin de Django
   ya no puede eliminar un usuario con eventos de auditoría.
 
-Verificación sobre PostgreSQL 16 REAL (pgserver embebido, sin servicios):
+Verificación (la suite COMPLETA corre sobre PostgreSQL 16 real desde el
+hallazgo 4 — pgserver embebido, sin servicios):
 
 ```bash
-python scripts/pgtest_server.py apps/audit            # 19/19 verdes sobre PG real
-python scripts/pgtest_server.py                        # solo -m postgres_only
+python -m pytest apps/audit -q    # 19/19 verdes sobre PG real (suite completa: 185)
 ```
 
-Las pruebas de triggers llevan `@pytest.mark.postgres_only` (skip automático
-en la suite SQLite, hook en `conftest.py`); la portabilidad completa de la
-suite a PostgreSQL se coordina con el hallazgo 4. En PG real, los tests de
-manipulación de `test_audit_chain.py` ejecutan el UPDATE con
+Las pruebas de triggers llevan `@pytest.mark.postgres_only` y corren SIEMPRE
+en la corrida por defecto (PostgreSQL real); solo el carril explícito
+`OCPI_TEST_SQLITE=1` las salta (hook en `conftest.py`, decisión del hallazgo
+4 en README §5.1). En PG real, los tests de manipulación de
+`test_audit_chain.py` ejecutan el UPDATE con
 `session_replication_role = replica` (solo superusuario): modelan al atacante
 de máximos privilegios contra quien sigue protegiendo la capa 1 (hash chain).
 
@@ -310,7 +343,8 @@ como fuente de verdad del contrato compartido con el frontend.
 
 ## 15. Criterios de aceptación
 
-- [x] `pytest` verde (179: 174 passed + 5 `postgres_only` skip en SQLite; 19/19 en `apps/audit` sobre PostgreSQL 16 real) y cobertura ≥80% en apps críticas.
+- [x] `pytest` verde sobre **PostgreSQL 16 real** por defecto (185 tests: 179 + 6 guardas de portabilidad, incluidos los 5 `postgres_only`) y carril SQLite rápido explícito (`OCPI_TEST_SQLITE=1`: 179 passed + 6 skips justificados); cobertura ≥80% en apps críticas.
+- [x] Hallazgo 4 cerrado: informe docs/APPS_AUDIT_DB_COMPAT.md (0 features PG no portables), guardas de portabilidad ejecutables, CI con service container PostgreSQL 16 (job autoritativo) + carril SQLite.
 - [x] Triggers append-only creados en migración reversible; UPDATE/DELETE sobre audit devuelven `DatabaseError` en PG real (verificado con pgserver).
 - [x] `verify_audit_chain` retorna exit 2 si faltan triggers (test sobre PG real).
 - [x] `GET /api/v1/dashboard/summary` responde 200 con el shape exacto y 401 anónimo (verificado en vivo).

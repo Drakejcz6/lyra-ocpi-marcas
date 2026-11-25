@@ -3,6 +3,66 @@
 Formato: [Hallazgo/épica] — fecha (ISO-8601). Convención de versiones: el
 contrato se versiona en `openapi.yaml` (`info.version`, APP_VERSION).
 
+## [1.4.0] — 2026-11-25 — PostgreSQL real como plataforma de pruebas (hallazgo 4 de revisión senior)
+
+### Añadido
+- `docs/APPS_AUDIT_DB_COMPAT.md`: informe de auditoría SQLite vs PostgreSQL 16
+  de los 17 apps (método, inventario por modelo, SQL crudo vendor-guarded,
+  divergencias de ejecución, decisión y evidencia). Resultado: **0 usos** de
+  features no portables (ArrayField/HStoreField/GinIndex/contrib.postgres/
+  operadores `@>`/`&&`); 16 JSONField usados SOLO como almacenamiento; el
+  "ArrayField en SQLite" anticipado por el hallazgo (clases_niza,
+  codigos_viena, sinonimos como arrays) no existió — el modelo nació portable.
+- `apps/common/tests/test_db_portability.py` (6 guardas ejecutables de la
+  decisión, corren en TODOS los carriles): sin campos/índices de
+  `django.contrib.postgres`; sin lookups JSON divergentes en el código fuente
+  (`payload__contains`, `has_key*`, `overlap`); paridad del transform `Length`
+  + CHECK `decision_justification_min_length` (IntegrityError y filtro
+  idénticos); fidelidad de round-trip JSONField (acentos/null/bools/anidados);
+  la suite por defecto DEBE reportar vendor `postgresql`; búsqueda del
+  glosario tolerante a acentos independiente de la collation (`fold_text`).
+  Suite: 179 → 185.
+- `.github/workflows/ci.yml` (repo raíz): job `backend-test-postgres`
+  (autoritativo: service container postgres:16, suite completa, gate de
+  cobertura ≥80%), `backend-test-sqlite` (carril rápido con guardas de
+  portabilidad) y `backend-lint` (ruff/black bloqueantes, mypy con la deuda
+  preexistente en modo visible no bloqueante, spectacular). No se requiere
+  job nightly: PostgreSQL se valida en CADA push.
+
+### Deuda declarada (fuera de alcance)
+- **mypy**: el baseline del repo arrastraba YA (verificado sobre archivos no
+  tocados por este hallazgo) **205 errores** en 43 archivos de
+  tests/serializers/models (drift mypy 1.20.2 + django-stubs 5.x, p. ej.
+  factory_boy `SubFactory`). Los 3 archivos del hallazgo 4 están limpios.
+  Liquidación recomendada en pasada dedicada de tipado; el gate CI la muestra
+  sin bloquear (`continue-on-error`).
+
+### Cambiado
+- **Decisión (Opción A)**: `pytest` a secas corre sobre PostgreSQL 16 REAL
+  (pgserver embebido, sin docker); `TEST_DATABASE_URL` para PostgreSQL externa
+  (CI/intranet); `OCPI_TEST_SQLITE=1` carril SQLite rápido explícito. Evidencia:
+  suite completa **185 passed en 24.6 s sobre PG real** (los 5 tests
+  `postgres_only` del hallazgo 3 dejan de saltarse y las 6 guardas nuevas
+  corren) vs 28.9 s en SQLite (179 passed + 6 skips); pgserver: reutilización
+  en caliente **0.20 s** (medido), arranque con pgdata existente < 3 s,
+  descarga de binarios solo la primera vez.
+- `config/settings/test.py`: resolución de vendor PostgreSQL-first (docstring
+  con la decisión y las limitaciones declaradas del carril SQLite).
+- `config/__init__.py`: bootstrap del vendor de pruebas ANTES de cargar
+  `config.settings.*` (único punto fiable por semántica de import de paquetes);
+  detección sin efectos colaterales fuera de pytest (`"pytest" in sys.modules`).
+- **Eliminados** `config/settings/pgtest.py` y `scripts/pgtest_server.py`
+  (subsumidos: un único settings y un único comando; documentado en README §5).
+- `conftest.py`: el hook de `postgres_only` solo salta en el carril SQLite
+  explícito; docstrings de los tests de auditoría (hallazgo 3) actualizados.
+- `pyproject.toml` (descripción del marker `postgres_only`),
+  `requirements-dev.txt` (comentario), `README.md` (§5, §5.1 "Base de datos en
+  tests", §8, §15) y `docs/DEPLOYMENT.md` (§4.3 índices y consultas).
+
+### Contrato
+- `openapi.yaml` SIN cambios: el hallazgo no toca endpoints ni esquemas de la
+  API; verificación `python manage.py spectacular --validate` sin errores.
+
 ## [1.3.0] — 2026-11-24 — Inmutabilidad append-only de auditoría (hallazgo 3 de revisión senior)
 
 ### Añadido

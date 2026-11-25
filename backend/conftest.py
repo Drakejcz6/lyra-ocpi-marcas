@@ -31,19 +31,21 @@ def _isolate_cache() -> Iterator[None]:
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """Salta `@pytest.mark.postgres_only` cuando la suite no corre en PostgreSQL.
+    """Salta `@pytest.mark.postgres_only` SOLO en el carril SQLite explícito.
 
-    La suite por defecto usa SQLite en memoria (`config/settings/test.py`);
-    los triggers append-only de auditoría (hallazgo 3) solo existen en
-    PostgreSQL real. La migración de la suite a PostgreSQL se coordina con
-    el hallazgo 4.
+    Desde el hallazgo 4 la suite corre por defecto sobre PostgreSQL real
+    (decisión y evidencia: docs/APPS_AUDIT_DB_COMPAT.md), así que las pruebas
+    vendor-específicas (triggers append-only de auditoría, hallazgo 3) ya se
+    ejecutan en la corrida autoritativa. Solo `OCPI_TEST_SQLITE=1` (carril
+    rápido, donde no existen los triggers plpgsql ni los locks de fila) salta
+    estos tests.
     """
     from django.db import connection
 
     if connection.vendor == "postgresql":
         return
     skip = pytest.mark.skip(
-        reason="Requiere PostgreSQL real (triggers/DDL plpgsql; suite por defecto en SQLite)"
+        reason="Requiere PostgreSQL real (suite por defecto); carril SQLite: OCPI_TEST_SQLITE=1"
     )
     for item in items:
         if "postgres_only" in item.keywords:

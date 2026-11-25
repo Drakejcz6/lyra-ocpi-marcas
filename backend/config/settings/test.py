@@ -1,11 +1,41 @@
-"""Settings de pruebas (pytest): SQLite en memoria, Celery eager, throttling alto."""
+"""Settings de pruebas (pytest): PostgreSQL 16 REAL por defecto, SQLite opcional.
+
+DECISIÓN DEL HALLAZGO 4 (informe completo: docs/APPS_AUDIT_DB_COMPAT.md): los
+tests deben validar el MISMO comportamiento que producción. La suite corre POR
+DEFECTO sobre PostgreSQL real para que ningún test pase gracias a un
+comportamiento que prod no replica (triggers append-only de auditoría,
+`select_for_update`, CHECK constraints y collation reales).
+
+El vendor se resuelve en `config/__init__.py` (inyecta TEST_DATABASE_URL
+ANTES de este módulo; ahí está documentado por qué):
+
+- TEST_DATABASE_URL definida -> PostgreSQL real: CI (service container
+  postgres:16) o intranet OCPI. El rol necesita CREATEDB (pytest-django crea
+  `test_<nombre>` en cada corrida).
+- Resto                      -> PostgreSQL embebida via pgserver: `pytest` a
+  secas funciona sin docker ni servicios (pgdata: /tmp/ocpi-pgtest).
+- OCPI_TEST_SQLITE=1         -> SQLite en memoria: carril rápido EXPLÍCITO.
+  Limitaciones declaradas (aceptables porque la suite PG es la autoridad):
+  los triggers append-only no aplican (los tests `@pytest.mark.postgres_only`
+  se saltan vía hook en conftest.py), `select_for_update()` es no-op y la
+  collation de LIKE/ORDER BY difiere de PostgreSQL.
+"""
+
+import os
+
+import environ
 
 from .base import *  # noqa: F403
 
 DEBUG = False
 
-# SQLite en memoria: velocidad y sin dependencia de PostgreSQL en CI.
-DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}}
+_TEST_DB_URL = os.environ.get("TEST_DATABASE_URL", "").strip()
+if _TEST_DB_URL:
+    DATABASES = {"default": environ.Env().db_url("TEST_DATABASE_URL")}
+else:
+    # Carril SQLite explícito (OCPI_TEST_SQLITE=1) o introspección estática
+    # (mypy/django-stubs, que cargan settings sin pytest ni BD real).
+    DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}}
 
 CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
 

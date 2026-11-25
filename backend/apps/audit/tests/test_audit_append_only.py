@@ -1,18 +1,16 @@
 """Pruebas de la política append-only de auditoría (hallazgo 3).
 
-Estrategia declarada: la suite corre sobre SQLite en memoria
-(`config/settings/test.py`); los triggers plpgsql no aplican allí, así que
-las pruebas de DDL/BD llevan `@pytest.mark.postgres_only` y se saltan
-automáticamente cuando `connection.vendor != "postgresql"` (hook en
-`conftest.py`; la migración completa de la suite a PostgreSQL real se
-coordina con el hallazgo 4). Las guardas ORM (`save`/`delete` del modelo)
-son vendor-agnósticas y corren siempre.
+Desde el hallazgo 4 la suite corre POR DEFECTO sobre PostgreSQL 16 real
+(decisión y evidencia: docs/APPS_AUDIT_DB_COMPAT.md), así que las pruebas de
+DDL/BD (`@pytest.mark.postgres_only`) se ejecutan SIEMPRE en la corrida
+autoritativa. El carril SQLite explícito (OCPI_TEST_SQLITE=1) las salta vía
+hook en `conftest.py`: allí los triggers plpgsql no aplican. Las guardas ORM
+(`save`/`delete` del modelo) son vendor-agnósticas y corren en ambos carriles.
 
-Nota para el hallazgo 4: al migrar la suite a PostgreSQL, los tests
-existentes que simulan manipulación con `AuditEvent.objects...update()`
-(`test_audit_chain.py`) deben simularla con SQL crudo bajo
-`session_replication_role = replica` (solo superusuario) o desactivando el
-trigger en el savepoint del test: el trigger los bloquearía correctamente.
+Nota resuelta por el hallazgo 4: los tests de manipulación de
+`test_audit_chain.py` simulan al atacante con `session_replication_role =
+replica` (solo superusuario) para saltarse la capa 3 y validar la capa 1
+(hash chain) sobre PostgreSQL real, que es el vendor de la suite por defecto.
 """
 
 import pytest
