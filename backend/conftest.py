@@ -5,6 +5,7 @@ dependen de orden: cada test crea su propio estado con factory_boy.
 """
 
 import uuid
+from collections.abc import Iterator
 from datetime import timedelta
 
 import pytest
@@ -18,7 +19,7 @@ from apps.exams.tests.factories import ExamFactory
 
 
 @pytest.fixture(autouse=True)
-def _isolate_cache():
+def _isolate_cache() -> Iterator[None]:
     """Aísla la cache (LocMem en pruebas) entre tests.
 
     Los candados lógicos (apps.common.locks) y las entradas de idempotencia
@@ -27,6 +28,26 @@ def _isolate_cache():
     cache.clear()
     yield
     cache.clear()
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Salta `@pytest.mark.postgres_only` cuando la suite no corre en PostgreSQL.
+
+    La suite por defecto usa SQLite en memoria (`config/settings/test.py`);
+    los triggers append-only de auditoría (hallazgo 3) solo existen en
+    PostgreSQL real. La migración de la suite a PostgreSQL se coordina con
+    el hallazgo 4.
+    """
+    from django.db import connection
+
+    if connection.vendor == "postgresql":
+        return
+    skip = pytest.mark.skip(
+        reason="Requiere PostgreSQL real (triggers/DDL plpgsql; suite por defecto en SQLite)"
+    )
+    for item in items:
+        if "postgres_only" in item.keywords:
+            item.add_marker(skip)
 
 
 @pytest.fixture

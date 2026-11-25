@@ -110,8 +110,10 @@ TLS 1.3 se termina en el edge (nginx/traefik); Django refuerza HSTS/cookies/SSL 
 ## 5. Tests y calidad
 
 ```bash
-python -m pytest -q                                   # suite completa (150 tests)
+python -m pytest -q                                   # suite completa (179 tests; 5 postgres_only se saltan en SQLite)
 python -m pytest -q -m "not slow"                      # sin el test de rendimiento 200k
+python -m pytest -q -m postgres_only                   # solo pruebas vendor PostgreSQL (ver §8)
+python scripts/pgtest_server.py apps/audit            # apps/audit contra PostgreSQL 16 REAL embebido
 python -m pytest -q --cov=apps.accounts --cov=apps.exams --cov=apps.decisions \
   --cov=apps.feedback --cov=apps.admin_ops --cov=apps.model_registry \
   --cov=apps.audit --cov=apps.dashboard --cov-report=term-missing \
@@ -190,7 +192,53 @@ proceso dueño muere, el TTL libera el candado sin intervención manual. La suit
 de concurrencia (threads + barrier, 22 tests en 5 archivos) corre verde de
 forma estable (≥55 ejecuciones consecutivas en el entorno de pruebas).
 
-## 8. Conexión con el frontend (Next.js ya construido)
+## 8. Inmutabilidad de auditoría (hallazgo de revisión cerrado)
+
+El `hash_chain` SHA-256 **detecta** manipulación, pero un admin de BD con acceso
+directo podría `DELETE` + recomputar la cadena. La auditoría es ahora
+**append-only en 4 capas** (defensa en profundidad; cada capa acota al atacante
+o al accidente que la anterior no cubre):
+
+| Capa | Mecanismo | Qué bloquea/detecta |
+|---|---|---|
+| 1. Datos | `hash_chain` SHA-256 encadenado + `verify_audit_chain` | CUALQUIER modificación de datos, incluso SQL crudo como superusuario |
+| 2. ORM | `AuditEvent.save()` (pk existente) y `.delete()` lanzan `NotImplementedError` ANTES de tocar la BD | Accidentes de código Django (admin, fixtures, código futuro) en cualquier vendor |
+| 3. BD | Triggers PostgreSQL `audit_event_no_update` / `audit_event_no_delete` (migración `0002_audit_append_only`) | UPDATE/DELETE directos con el rol de la app; error `audit_event is append-only (operation: ...)` |
+| 4. Permisos | `REVOKE UPDATE, DELETE ON audit_auditevent FROM ocpi_app;` (DEPLOYMENT §4.2) | La capa definitiva si alguien dropeara los triggers |
+
+- Migración **reversible** (`0002_audit_append_only`): el DDL del hallazgo
+  (`prevent_audit_modification` + 2 triggers `BEFORE UPDATE/DELETE`) corre vía
+  `RunPython` con vendor guard — en la suite SQLite es no-op y contra
+  PostgreSQL emite exactamente el SQL especificado (`CREATE OR REPLACE
+  TRIGGER` requiere PostgreSQL ≥ 14; prod usa 16).
+- El FK `actor` pasó de `SET_NULL` a `PROTECT`: con triggers activos, un
+  borrado físico de usuario dispararía un UPDATE sobre audit (cascada `SET
+  NULL`) y moriría con el error del trigger; `PROTECT` lo impide a nivel ORM
+  con el error correcto. El flujo soportado sigue siendo soft-delete
+  (`accounts.services.deactivate_user`).
+- `verify_audit_chain` (cron de integridad) ahora verifica TAMBIÉN los
+  triggers vía `information_schema.triggers`:
+  **exit 0** OK · **exit 1** cadena rota · **exit 2** triggers ausentes
+  (manipulación del schema o migración sin aplicar).
+- El FK protegido implica: ningún flujo de la app elimina usuarios
+  físicamente; el borrado es lógico (`is_active=False`) y el admin de Django
+  ya no puede eliminar un usuario con eventos de auditoría.
+
+Verificación sobre PostgreSQL 16 REAL (pgserver embebido, sin servicios):
+
+```bash
+python scripts/pgtest_server.py apps/audit            # 19/19 verdes sobre PG real
+python scripts/pgtest_server.py                        # solo -m postgres_only
+```
+
+Las pruebas de triggers llevan `@pytest.mark.postgres_only` (skip automático
+en la suite SQLite, hook en `conftest.py`); la portabilidad completa de la
+suite a PostgreSQL se coordina con el hallazgo 4. En PG real, los tests de
+manipulación de `test_audit_chain.py` ejecutan el UPDATE con
+`session_replication_role = replica` (solo superusuario): modelan al atacante
+de máximos privilegios contra quien sigue protegiendo la capa 1 (hash chain).
+
+## 9. Conexión con el frontend (Next.js ya construido)
 
 El frontend tiene el mismo contrato; para pasar de mocks a Django real **sin tocar
 componentes**:
@@ -213,7 +261,7 @@ NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
   `shared/types/dashboard.ts` — migrarlo es solo añadir `useDashboardSummary`
   y apuntar `dashboard.metrics()` a `GET /dashboard/summary` (sin tocar componentes).
 
-## 9. Reglas de negocio (backend, no solo UI)
+## 10. Reglas de negocio (backend, no solo UI)
 
 | # | Regla | Implementación | Tests |
 |---|---|---|---|
@@ -222,19 +270,19 @@ NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
 | 3 | Re-entrenamiento automático cada 100 feedback; manual solo ADMIN | `feedback/tasks.check_pending_feedback` (beat) + `admin_ops` | `test_feedback`, `test_admin_ops` |
 | 4 | Rollback/despliegue aborta si F1 cae >5% | `model_registry.services` + `admin_ops.tasks` | `test_admin_ops` |
 | 5 | Poder anterior a la presentación; si no, inválido | `ai_engine/stub.ocr_power` + `documents` | `test_stub`, `test_dictamen` |
-| 6 | Auditoría inmutable con hash_chain SHA-256 | `audit/services` + `verify_audit_chain` | `test_audit_chain` |
+| 6 | Auditoría inmutable con hash_chain SHA-256 | `audit/services` + `verify_audit_chain` + triggers append-only (0002) | `test_audit_chain`, `test_audit_append_only` |
 | 7 | Solo feedback `used_in_training=False` entra al batch; se marcan al completar | `admin_ops/tasks.retrain_model` | `test_feedback` |
 | 8 | Aprendizaje activo: feedback negativo pesa 3x | `ai_engine/stub.sampling_weight` (placeholder documentado) | `test_stub` |
 | 9 | Sin decisión si el análisis no está completo (409 `ANALYSIS_INCOMPLETE`) | `decisions.services` | `test_decisions` |
 | 10 | Sin dictamen aprobatorio si el poder es inválido (409 `POWER_INVALID`) | `decisions.services` + `dictamen.services.export_pdf` | `test_decisions`, `test_dictamen` |
 
-## 10. Integrar el modelo de IA real
+## 11. Integrar el modelo de IA real
 
 `AI_ENGINE_CLASS` apunta a cualquier clase que implemente
 `apps.ai_engine.interfaces.AIEngine` (5 métodos + DTOs). Guía completa para el
 equipo de ML: **docs/REAL_AI_ENGINE.md**. No se toca DRF.
 
-## 11. OpenAPI
+## 12. OpenAPI
 
 ```bash
 python manage.py spectacular --validate               # gate CI
@@ -246,23 +294,25 @@ npx @redocly/cli lint openapi.yaml                    # opcional
 `openapi.yaml` (OAS **3.1.0**, seguridad `jwtAuth`) está versionado en el repo
 como fuente de verdad del contrato compartido con el frontend.
 
-## 12. Comandos de gestión
+## 13. Comandos de gestión
 
 | Comando | Uso |
 |---|---|
 | `seed_demo` | Datos demo completos (idempotente; `--force` recrea) |
-| `verify_audit_chain` | Verifica la cadena de auditoría (exit 1 si está alterada; útil para cron) |
+| `verify_audit_chain` | Verifica la auditoría (exit 0 OK; exit 1 cadena rota; exit 2 triggers append-only ausentes; útil para cron) |
 
-## 13. TODO(backend) documentados
+## 14. TODO(backend) documentados
 
 - `apps/ai_engine/stub.py`: placeholder determinista del fine-tuning (el equipo ML lo reemplaza).
 - `apps/trademarks`: registro de referencia sin endpoints (contrato del frontend no lo exige).
 - PDF: si WeasyPrint no está instalado en el host, `GET /exams/{id}/draft/pdf` responde 501 con
   mensaje claro (en Docker sí está incluido).
 
-## 14. Criterios de aceptación
+## 15. Criterios de aceptación
 
-- [x] `pytest` verde (150) y cobertura ≥80% en apps críticas (85.3%; dashboard 100%).
+- [x] `pytest` verde (179: 174 passed + 5 `postgres_only` skip en SQLite; 19/19 en `apps/audit` sobre PostgreSQL 16 real) y cobertura ≥80% en apps críticas.
+- [x] Triggers append-only creados en migración reversible; UPDATE/DELETE sobre audit devuelven `DatabaseError` en PG real (verificado con pgserver).
+- [x] `verify_audit_chain` retorna exit 2 si faltan triggers (test sobre PG real).
 - [x] `GET /api/v1/dashboard/summary` responde 200 con el shape exacto y 401 anónimo (verificado en vivo).
 - [x] `dashboard_performance_200k`: primera llamada <2 s (920 ms), cache <100 ms (1.4 ms).
 - [x] `spectacular --validate` sin errores/advertencias (OAS 3.1.0).

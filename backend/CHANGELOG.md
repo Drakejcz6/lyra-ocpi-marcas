@@ -3,6 +3,64 @@
 Formato: [Hallazgo/épica] — fecha (ISO-8601). Convención de versiones: el
 contrato se versiona en `openapi.yaml` (`info.version`, APP_VERSION).
 
+## [1.3.0] — 2026-11-24 — Inmutabilidad append-only de auditoría (hallazgo 3 de revisión senior)
+
+### Añadido
+- Migración `apps/audit/migrations/0002_audit_append_only.py` (**reversible**):
+  `CREATE OR REPLACE FUNCTION prevent_audit_modification()` +
+  triggers `audit_event_no_update` (`BEFORE UPDATE`) y `audit_event_no_delete`
+  (`BEFORE DELETE`) sobre `audit_auditevent`; el DDL es el especificado por el
+  hallazgo (los nombres de triggers/función viven en `apps/audit/constants.py`,
+  única fuente de verdad compartida con el comando de verificación). Ejecución
+  vía `RunPython` con vendor guard: no-op en SQLite (suite de pruebas) y SQL
+  exacto contra PostgreSQL (≥14; prod 16).
+- `apps/audit/services.missing_audit_triggers()`: introspección de
+  `information_schema.triggers`; `None` fuera de PostgreSQL.
+- `verify_audit_chain` v2: verifica triggers ANTES de la cadena; **exit 0** OK,
+  **exit 1** cadena rota, **exit 2** triggers ausentes (manipulación del
+  schema/migración sin aplicar); warning explícito en SQLite.
+- Guardas ORM en `AuditEvent` (capa 2, vendor-agnósticas): `save()` sobre pk
+  existente y `delete()` lanzan `NotImplementedError` ANTES de emitir SQL;
+  docstring del modelo documenta las 4 capas de defensa.
+- `config/settings/pgtest.py` + `scripts/pgtest_server.py` (pgserver, PG16
+  embebido) + `pgserver` en dev-deps: corrida de `-m postgres_only` contra
+  PostgreSQL REAL (`uv run python scripts/pgtest_server.py apps/audit`).
+- Tests (7): `test_audit_append_only.py` — guardas ORM (2, cualquier vendor) +
+  5 `@pytest.mark.postgres_only` (`test_audit_event_update_raises`,
+  `test_audit_event_delete_raises`, `test_triggers_exist`,
+  `test_verify_audit_chain_detects_missing_trigger`,
+  `test_command_ok_on_postgres_reports_triggers`), TODOS verificados sobre
+  PostgreSQL 16 real. Marker `postgres_only` + hook de skip condicional en
+  `conftest.py`. Suite: 172 → 179.
+
+### Cambiado
+- `AuditEvent.actor`: `SET_NULL` → `PROTECT` (mismo `0002`). Con triggers
+  activos, un borrado físico de usuario dispararía un UPDATE sobre audit vía
+  cascada y moriría con el error del trigger; `PROTECT` lo impide a nivel ORM.
+  El flujo soportado sigue siendo soft-delete (`deactivate_user`).
+- `test_audit_chain.py`: la simulación de manipulación es vendor-aware — en
+  PostgreSQL usa `SET LOCAL session_replication_role = 'replica'` (solo
+  superusuario; modela al atacante de máximos privilegios contra quien queda
+  la capa 1). Sin esto, los triggers bloquearían correctamente la simulación.
+- `pyproject.toml`: marker `postgres_only`; `requirements-dev.txt`: `pgserver`.
+- `README.md` (§5 tests PG, nueva §8 Inmutabilidad de auditoría, §10 regla 6,
+  §13 exit codes, §15 criterios), `docs/DEPLOYMENT.md` (§3 checklist, §4.2
+  permisos del rol de app con `REVOKE UPDATE, DELETE`, §5 monitoreo).
+- `openapi.yaml`/`openapi.json`: SIN cambios (ningún endpoint, parámetro o
+  respuesta del contrato se modifica; la inmutabilidad es transparente al
+  frontend).
+
+### Notas de diseño (anexo de tesis)
+- Defensa en profundidad para auditabilidad: ninguna capa basta sola. El hash
+  chain detecta datos alterados pero es recomputable por quien controla la BD;
+  los triggers de BD bloquean UPDATE/DELETE con el rol de la app pero son
+  dropeables por un superusuario; el REVOKE del rol de app sigue protegiendo
+  si los triggers desaparecen; y contra el superusuario (DBA) queda la cadena
+  verificable externamente (el hash del último evento puede publicarse fuera
+  del sistema, p. ej. en un acta diaria, para detectar re-encadenamiento
+  completo). El FK `PROTECT` cierra el hueco de cascada (SET_NULL ≡ UPDATE
+  oculto) que habría convertido el borrado de usuarios en un fallo críptico.
+
 ## [1.2.0] — 2026-11-24 — Concurrencia e idempotencia (hallazgo 2 de revisión senior)
 
 ### Añadido

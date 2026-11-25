@@ -37,6 +37,9 @@ Servicios: `web` (gunicorn 3 workers), `worker` (celery, concurrency 2),
 - [x] Idempotencia de escritura: `Idempotency-Key` obligatoria en `POST /decision`,
       `/feedback` y `/batch` (opcional en `/analysis`, `/retrain`, `/rollback`);
       respuestas 2xx cacheadas 24 h y reenvíos marcados con `X-Idempotent-Replay`.
+- [x] Auditoría append-only a nivel de BD: triggers PostgreSQL (migración
+      `0002_audit_append_only`) + guardas ORM + rol de app sin `UPDATE`/`DELETE`
+      sobre `audit_auditevent` (ver §4.2).
 - [ ] Rotación periódica de `SECRET_KEY`/`PII_ENCRYPTION_KEY` (procedimiento institucional).
 
 ## 4. Operación
@@ -44,7 +47,7 @@ Servicios: `web` (gunicorn 3 workers), `worker` (celery, concurrency 2),
 | Tarea | Comando |
 |---|---|
 | Migraciones | `docker compose exec web python manage.py migrate` |
-| Verificar auditoría | `docker compose exec web python manage.py verify_audit_chain` (cron diario recomendado) |
+| Verificar auditoría | `docker compose exec web python manage.py verify_audit_chain` (cron diario recomendado; exit 0 OK · exit 1 cadena rota · exit 2 triggers ausentes) |
 | Backup BD | `docker compose exec db pg_dump -U ocpi ocpi > backup_$(date +%F).sql` |
 | Restaurar | `docker compose exec -T db psql -U ocpi ocpi < backup.sql` |
 | Logs | `docker compose logs -f web worker beat` |
@@ -76,12 +79,60 @@ y candados** (`apps/common/idempotency.py`, `apps/common/locks.py`). Por eso:
 - **TTL por defecto**: `IDEMPOTENCY_TTL_SECONDS=86400` (24 h) configurable por
   entorno; `IDEMPOTENCY_ENABLED=false` apaga la capa en emergencias.
 
+### 4.2 Auditoría append-only: permisos del rol de la app
+
+La inmutabilidad de `audit_auditevent` es defensa en profundidad de 4 capas
+(README §8): hash chain → guardas ORM → triggers PostgreSQL → **permisos**.
+Los triggers se crean con `manage.py migrate` (migración
+`0002_audit_append_only`, reversible); esta sección es la capa 4, la única que
+sigue protegiendo la tabla si alguien dropeara los triggers.
+
+**Checklist de permisos del rol de la app (obligatorio en producción):**
+
+- El rol que usa `DATABASE_URL` del backend (en adelante `ocpi_app`) NO debe
+  poder `UPDATE`/`DELETE` sobre `audit_auditevent`; solo `INSERT` y `SELECT`:
+
+```sql
+REVOKE UPDATE, DELETE ON audit_auditevent FROM ocpi_app;
+-- (opcional, endurecimiento extra) denegar también TRUNCATE y REFERENCES:
+REVOKE TRUNCATE, REFERENCES, TRIGGER ON audit_auditevent FROM ocpi_app;
+GRANT INSERT, SELECT ON audit_auditevent TO ocpi_app;
+```
+
+- Verificación posterior (debe devolver 0 filas):
+
+```sql
+SELECT privilege_type FROM information_schema.table_privileges
+WHERE grantee = 'ocpi_app' AND table_name = 'audit_auditevent'
+  AND privilege_type IN ('UPDATE', 'DELETE', 'TRUNCATE');
+```
+
+- La migración que CREA los triggers es DDL: ejecutar `manage.py migrate` con
+  un rol DDL (p. ej. `ocpi_migrations` o el superusuario del compose) distinto
+  del rol de runtime `ocpi_app`. El entrypoint del compose ya ejecuta migrate
+  con el rol del `DATABASE_URL`: en producción usar `DATABASE_URL` del rol DDL
+  para el paso de migración y el rol restringido para el servicio `web`.
+- `verify_audit_chain` requiere solo `SELECT` sobre `audit_auditevent` y
+  `information_schema.triggers`: puede correr con `ocpi_app` (cron diario
+  recomendado; alertar en cualquier exit != 0 — exit 2 = triggers ausentes,
+  indica manipulación del schema o migración sin aplicar).
+- Backups (`pg_dump`) y restauración no se ven afectados (solo leen); la
+  restauración reconstruye tabla y triggers con `migrate` ya aplicado en el
+  dump (los triggers se incluyen en `pg_dump` como DDL).
+- NOTA: ni triggers ni REVOKE impiden el bypass de un SUPERUSUARIO con
+  `session_replication_role = replica`; contra ese actor único queda la capa 1
+  (hash chain verificable externamente). Por eso el superusuario de la BD debe
+  reservarse al DBA institucional y el rol de la app nunca debe ser
+  superusuario (default del compose solo para desarrollo).
+
 ## 5. Monitoreo
 
 - Healthcheck Docker: `GET /api/v1/health` (ya configurado en el compose/Dockerfile).
 - Métricas de negocio: `GET /api/v1/admin/monitoring` (precisión/recall/F1 por versión,
   tasa de aceptación, casos de baja confianza, deriva) — visible en el frontend (ADMIN/SUPERVISOR).
-- Integridad: alertar si `verify_audit_chain` retorna != 0.
+- Integridad: alertar si `verify_audit_chain` retorna != 0
+  (exit 1 = cadena rota; **exit 2 = triggers append-only ausentes**
+  → manipulación del schema o migración `0002` sin aplicar, prioridad máxima).
 - **Cache del dashboard (Redis, TTL 60 s):** `GET /api/v1/dashboard/summary` sirve un
   resumen agregado cacheado con key `dashboard:summary:v1` (prefijo `ocpi`). Impacto
   operativo:

@@ -1,14 +1,32 @@
-"""Pruebas de auditoría: cadena de hash encadenada y verificación de integridad."""
+"""Pruebas de auditoría: cadena de hash encadenada y verificación de integridad.
+
+La simulación de manipulación es vendor-aware: en PostgreSQL los triggers
+append-only (`0002_audit_append_only`, hallazgo 3) bloquean el UPDATE directo,
+así que la simulación se ejecuta con `SET LOCAL session_replication_role =
+'replica'` — accesible solo a superusuario, que modela al atacante de máximos
+privilegios contra quien protege la capa 1 (hash chain). En SQLite (suite por
+defecto) no hay triggers y el UPDATE directo aplica tal cual.
+"""
 
 import json
 
 import pytest
 from django.core.management import call_command
+from django.db import connection
 
 from apps.audit.models import AuditEvent
 from apps.audit.services import compute_hash, record_audit_event, verify_chain
 
 pytestmark = pytest.mark.django_db
+
+
+def _tamper_directly(event_pk: int, **fields: object) -> None:
+    """Manipula un evento por encima de la capa 3 (triggers), como atacante
+    con privilegios de BD máximos. Ver docstring del módulo."""
+    if connection.vendor == "postgresql":
+        with connection.cursor() as cursor:
+            cursor.execute("SET LOCAL session_replication_role = 'replica'")
+    AuditEvent.objects.filter(pk=event_pk).update(**fields)
 
 
 def test_record_audit_event_encadena_hash(examiner_user):
@@ -64,7 +82,7 @@ def test_verify_chain_detecta_alteracion(examiner_user):
     )
     record_audit_event(action="LOGIN", resource_type="user", resource_id="3", actor=examiner_user)
 
-    AuditEvent.objects.filter(pk=evento.pk).update(payload={"aiConfidence": 10.0})
+    _tamper_directly(evento.pk, payload={"aiConfidence": 10.0})
     ok, total, first_broken = verify_chain()
     assert ok is False
     assert total == 3
@@ -84,7 +102,7 @@ def test_command_verify_audit_chain_exit_code_1_al_alterar(capsys):
     """Comando termina con SystemExit(1) cuando la cadena está rota."""
     record_audit_event(action="LOGIN", resource_type="user", resource_id="1")
     evento = record_audit_event(action="LOGIN", resource_type="user", resource_id="2")
-    AuditEvent.objects.filter(pk=evento.pk).update(target="MANIPULADO")
+    _tamper_directly(evento.pk, target="MANIPULADO")
 
     with pytest.raises(SystemExit) as excinfo:
         call_command("verify_audit_chain")

@@ -1,12 +1,13 @@
-"""Servicios de auditoría: registro encadenado y verificación de integridad."""
+"""Servicios de auditoría: registro encadenado, triggers append-only e integridad."""
 
 import hashlib
 import json
 from typing import Any
 
-from django.db import transaction
+from django.db import connection, transaction
 from django.utils import timezone
 
+from apps.audit.constants import APPEND_ONLY_TRIGGERS
 from apps.audit.models import AuditEvent
 from apps.common.middleware import get_client_ip, get_current_request, get_user_agent
 
@@ -104,6 +105,31 @@ def record_audit_event(
         prev_hash=prev_hash,
         hash_chain=compute_hash(prev_hash, data),
     )
+
+
+def missing_audit_triggers() -> list[str] | None:
+    """Triggers append-only ausentes según `information_schema.triggers`.
+
+    Verificación de la capa 3 (hallazgo 3): si un trigger no está presente
+    en la tabla de auditoría, el esquema fue manipulado o la migración
+    `0002_audit_append_only` no se aplicó.
+
+    Devuelve None cuando el vendor no es PostgreSQL: la introspección de
+    `information_schema.triggers` no aplica a SQLite (suite de pruebas) y
+    `verify_audit_chain` omite la verificación en ese caso.
+    """
+    if connection.vendor != "postgresql":
+        return None
+    table = AuditEvent._meta.db_table
+    with connection.cursor() as cursor:
+        # psycopg3: los tuples NO se adaptan para IN (...); usar = ANY(array).
+        cursor.execute(
+            "SELECT trigger_name FROM information_schema.triggers "
+            "WHERE event_object_table = %s AND trigger_name = ANY(%s)",
+            [table, list(APPEND_ONLY_TRIGGERS)],
+        )
+        present = {row[0] for row in cursor.fetchall()}
+    return [name for name in APPEND_ONLY_TRIGGERS if name not in present]
 
 
 def verify_chain() -> tuple[bool, int, int | None]:
