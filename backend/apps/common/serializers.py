@@ -1,6 +1,8 @@
-"""Serializadores transversales (jobs asíncronos)."""
+"""Serializadores transversales (jobs asíncronos, health checks)."""
 
 from rest_framework import serializers
+
+from apps.common.services import HealthStatus
 
 JOB_STATES = ("QUEUED", "RUNNING", "DONE", "FAILED")
 
@@ -35,6 +37,36 @@ class HealthSerializer(serializers.Serializer):
     app = serializers.CharField()
     version = serializers.CharField()
     time = serializers.CharField()
+
+
+class HealthComponentSerializer(serializers.Serializer):
+    """Componente evaluado por los health checks profundos (hallazgo P2.10)."""
+
+    name = serializers.CharField(help_text="Componente: database | redis | celery.")
+    status = serializers.ChoiceField(
+        choices=HealthStatus.choices,
+        help_text="ok: el componente responde; down: caído o sin configurar.",
+    )
+    latency_ms = serializers.FloatField(
+        allow_null=True,
+        required=False,
+        help_text="Latencia de la sonda en ms (None si no se midió: componente caído).",
+    )
+    detail = serializers.CharField(
+        allow_blank=True,
+        required=False,
+        help_text="Detalle operativo: motivo del fallo o información del componente.",
+    )
+
+
+class HealthFullSerializer(serializers.Serializer):
+    """Respuesta de GET /health/full: agregado db + redis + celery (P2.10)."""
+
+    status = serializers.ChoiceField(choices=HealthStatus.choices)
+    app = serializers.CharField()
+    version = serializers.CharField()
+    time = serializers.CharField()
+    components = HealthComponentSerializer(many=True)
 
 
 class PendingFeedbackCountSerializer(serializers.Serializer):

@@ -6,7 +6,10 @@ mismo proceso, por lo que el sistema funciona completo con `runserver` solo.
 
 from .base import *  # noqa: F403
 
-DEBUG = True
+# Override por entorno para poder correr el servidor de contrato con
+# DEBUG=false (los handlers 404/500 personalizados de Django SOLO aplican sin
+# DEBUG; scripts/run_schemathesis.sh lo usa para validar el contrato real).
+DEBUG = env.bool("DEBUG", default=True)  # noqa: F405
 ALLOWED_HOSTS = ["*"]
 CORS_ALLOW_ALL_ORIGINS = True  # solo desarrollo; en prod rige CORS_ALLOWED_ORIGINS
 

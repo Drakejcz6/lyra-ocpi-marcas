@@ -29,7 +29,25 @@ Servicios: `web` (gunicorn 3 workers), `worker` (celery, concurrency 2),
 - [x] JWT: access 15 min, refresh 7 días con rotación + blacklist.
 - [x] Contraseñas Argon2; validadores de complejidad.
 - [x] PII cifrada en reposo (AES-256-GCM) en Applicant/Representative.
-- [x] Throttling en `/auth/login` y `/auth/refresh`; CORS restringido por env.
+- [x] Throttling con límites documentados y justificados (README §16.1): login
+      5/min, refresh 10/min, anon 30/min, user 200/h, batch 5/h, retrain 2/h,
+      rollback 5/h, jobs (polling del frontend) 300/min; identidad del cliente
+      real tras proxy con `NUM_PROXIES` (default 1). CORS restringido por env.
+- [x] Uploads validados por MAGIC BYTES (hallazgo P2.3): lista blanca
+      PDF/PNG/JPEG vía libmagic (`python-magic`; `libmagic1` en la imagen),
+      coherencia extensión↔contenido↔MIME declarado y tope
+      `UPLOAD_MAX_MB` (10 por defecto); rechazo `400 INVALID_FILE_TYPE`.
+      Extensión opcional de antivirus (NO activa por defecto): si la
+      institución dispone de clamd, añadir en `apps/common/validators.py`
+      un hook post-magic (`clamd.InetStreamSocket(...)`, `instream(file)`)
+      y rechazar con el mismo código en respuesta a `FOUND` — la operación
+      es independiente del resto de la validación y el test doble que hoy
+      la cubre (`test_upload_exe_disguised_as_pdf_rejected`) queda como
+      contrato del rechazo.
+- [x] Health checks profundos para operación en intranet (hallazgo P2.10):
+      `/health/db`, `/health/redis`, `/health/celery` (sondas 200/503) y
+      `/health/full` (agregado, ADMIN o `X-Internal-Health-Token`); uso en
+      monitoreo en §5.
 - [x] HSTS 1 año + subdominios + preload, cookies seguras, `X_FRAME_OPTIONS=DENY`,
       `SECURE_SSL_REDIRECT` (prod).
 - [x] Cabecera `X-Forwarded-Proto` confiable solo tras el proxy (`SECURE_PROXY_SSL_HEADER`).
@@ -269,7 +287,65 @@ así que el archivo es un activo sensible con permisos mínimos:
 
 ## 5. Monitoreo
 
-- Healthcheck Docker: `GET /api/v1/health` (ya configurado en el compose/Dockerfile).
+### 5.1 Health checks (hallazgo P2.10)
+
+| Endpoint | Qué verifica | Auth | Uso recomendado |
+|---|---|---|---|
+| `GET /api/v1/health` | Proceso vivo (shallow, SIEMPRE 200) | ninguna | liveness de Docker/nginx |
+| `GET /api/v1/health/db` | `SELECT 1` a PostgreSQL (con latencia) | ninguna | readiness de `web` (healthcheck del compose) |
+| `GET /api/v1/health/redis` | `PING` a Redis (broker/cache/idempotencia) | ninguna | alerta temprana de degradación de idempotencia/candados (§4.1) |
+| `GET /api/v1/health/celery` | `inspect().ping()` de workers (timeout 2 s) | ninguna | cola de análisis/re-entrenamiento operativa |
+| `GET /api/v1/health/full` | Agregado de los 3 (200 solo si TODOS ok, detalle por componente) | ADMIN o `X-Internal-Health-Token` | sondeo institucional (Prometheus/Zabbix) y diagnóstico |
+
+- Las sondas individuales son públicas por diseño (el healthcheck de Docker
+  y los probes de nginx no tienen JWT) pero NO exponen secretos: nombre,
+  estado, latencia y mensaje de error acotado (200 chars, sin stacktrace ni
+  cadena de conexión).
+- `/health/full` queda restringido porque agrega el estado completo de la
+  infraestructura: nginx lo protege con `allow <red-interna>` + el header
+  `X-Internal-Health-Token` (bloque comentado en `nginx/default.conf`), y el
+  backend compara el token en tiempo constante con `HEALTH_INTERNAL_TOKEN`.
+
+**Prometheus (Blackbox Exporter o `http_get` prober)**:
+
+```yaml
+# prometheus.yml (extracto): una sonda por componente + agregado.
+scrape_configs:
+  - job_name: "ocpi-health-full"
+    metrics_path: /api/v1/health/full
+    params:
+      # token compartido con el .env del backend; nginx también puede inyectarlo
+    headers:
+      X-Internal-Health-Token: "${HEALTH_INTERNAL_TOKEN}"
+    static_configs:
+      - targets: ["ocpi-api.ocpi.cu"]
+    scrape_interval: 30s
+```
+
+Reglas de alerta sugeridas (`up == 0` o HTTP != 200):
+
+| Alerta | Condición | Prioridad |
+|---|---|---|
+| OCPIHealthDBDown | `/health/db` != 200 por 2 min | P1 (sin BD no hay servicio) |
+| OCPIHealthRedisDown | `/health/redis` != 200 por 5 min | P2 (degrada idempotencia/candados, ver §4.1) |
+| OCPIHealthCeleryDown | `/health/celery` != 200 por 5 min | P2 (análisis/lotes/retrain encolados sin procesar) |
+| OCPIHealthFullDown | `/health/full` != 200 | misma prioridad del componente peor |
+
+**Zabbix (agente HTTP)**: item `web.page.get` contra `/api/v1/health/full` con
+header `X-Internal-Health-Token` en la pestaña HTTP del item; trigger
+`{host:web.content.regexp("\"status\":\"ok\"")}=0` → severidad High. Para el
+detalle por componente, items por endpoint (`/health/db`, `/health/redis`,
+`/health/celery`) y trigger por componente.
+
+**Logs (Loki/ELK)**: los fallos de sondas se registran como WARNING en el
+logger `ocpi.health` y los rechazos de uploads en `ocpi.uploads` — alertar en
+picos sostenidos de cualquiera de los dos (`rate({job="ocpi"} | logger="ocpi.health" |= "DOWN" > 3/min`).
+
+- Healthcheck Docker del compose (hallazgo P2.10): `web` usa `/health/db`
+  (readiness real), `worker` usa `celery -A config inspect ping` (el worker no
+  sirve HTTP; sonda equivalente vía broker) y `beat` usa su PID file (corrige
+  el `unhealthy` heredado del HEALTHCHECK de imagen, que apunta a un puerto
+  HTTP que beat no atiende).
 - Métricas de negocio: `GET /api/v1/admin/monitoring` (precisión/recall/F1 por versión,
   tasa de aceptación, casos de baja confianza, deriva) — visible en el frontend (ADMIN/SUPERVISOR).
 - Integridad: alertar si `verify_audit_chain` retorna != 0

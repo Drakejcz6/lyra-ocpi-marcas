@@ -32,6 +32,11 @@ class AuditAction:
     USER_DELETED = "USER_DELETED"
     BATCH_UPLOADED = "BATCH_UPLOADED"
     PII_KEY_ROTATED = "PII_KEY_ROTATED"  # hallazgo 5: rotación de la clave PII (aditivo)
+    # Retención de datos (hallazgo P2.5): eventos de las purgas programadas.
+    # AuditEvent es append-only: estos eventos REGISTRAN la purga, jamás la
+    # sufren (la ventana RETENTION_AUDIT_EVENT_DAYS=None se ignora por política).
+    FEEDBACK_RETENTION_PURGED = "FEEDBACK_RETENTION_PURGED"
+    BATCH_RESULTS_PURGED = "BATCH_RESULTS_PURGED"
 
 
 def compute_hash(prev_hash: str, data: dict) -> str:

@@ -43,3 +43,9 @@ urlpatterns = [
 
 if settings.DEBUG:
     urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+
+# Errores de framework (resolver de URLs / fallback no-debug) con el envelope
+# JSON del contrato en /api/*: sin esto un 404/500 fuera de DRF devuelve
+# text/html y schemathesis marca la divergencia (apps/common/views.py).
+handler404 = "apps.common.views.json_error_404"
+handler500 = "apps.common.views.json_error_500"

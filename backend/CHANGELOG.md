@@ -3,6 +3,181 @@
 Formato: [Hallazgo/épica] — fecha (ISO-8601). Convención de versiones: el
 contrato se versiona en `openapi.yaml` (`info.version`, APP_VERSION).
 
+## [1.8.0] — 2026-11-25 — Cierre de hallazgos P2: rate limiting documentado, magic bytes en uploads y health checks profundos (tarea de revisión senior)
+
+### Añadido (P2.1 — rate limiting con valores documentados)
+- `config/settings/base.py`: `DEFAULT_THROTTLE_RATES` reescrito con los
+  límites del contrato y su justificación (README §16.1): `login 5/min`,
+  `refresh 10/min`, `anon 30/min`, `user 200/hour`, `batch 5/hour`,
+  `retrain 2/hour`, `rollback 5/hour` y el scope nuevo `jobs 300/min`.
+- Scope `jobs` nuevo para `GET /jobs/{id}` (polling cada 2 s del frontend):
+  sin él, el polling agotaría la cuota global `user` (200/h) y el progreso
+  de análisis dejaría de verse (compatibilidad del frontend verificada por
+  test: `test_jobs_polling_no_agota_cuota_user`).
+- `NUM_PROXIES` (env, default 1): identificación del cliente real tras nginx
+  (última entrada de X-Forwarded-For, no spoofable). Sin esto, los límites
+  por usuario serían UNA sola cuota compartida por todos los examinadores.
+- `apps/common/throttling.py` (nuevo): `MethodScopedRateThrottle` —
+  `ScopedRateThrottle` con scope por método HTTP, para el despachador
+  `/batch` (POST crea lote con cuota `batch`; GET histórico no consume
+  cuota de subida).
+- Scopes aplicados: `BatchUploadView`/`BatchCollectionView` (`batch`),
+  `RetrainView` (`retrain`), `RollbackView` (`rollback`),
+  `JobStatusView` (`jobs`); `LoginView`/`RefreshView` ya los tenían.
+- Tests nuevos (12): login throttled a la 6.ª (freezegun), login por cliente
+  (ni credenciales válidas pasan tras agotar), refresh a la 11.ª, batch
+  throttled + no crea BatchJob en 429, GET /batch sin cuota, retrain
+  (200→409→429), 403 no consume cuota, rollback (200,200,429) y jobs
+  carve-out. Helper `apps/common/tests/throttle_helpers.py`: DRF 3.16 liga
+  `SimpleRateThrottle.THROTTLE_RATES` como atributo de clase en el import,
+  por lo que `override_settings` NO afecta las rates — el helper parchea el
+  atributo de clase con restauración garantizada.
+
+### Añadido (P2.3 — validación de uploads por magic bytes)
+- `apps/common/validators.py` (nuevo): `detect_mime` (libmagic vía
+  python-magic; tabla de firmas como fallback documentado),
+  `validate_upload_file` (tamaño `UPLOAD_MAX_MB` + lista blanca
+  PDF/PNG/JPEG + coherencia extensión↔contenido↔MIME declarado) y
+  `validate_document_file` (traductor a `ValidationError` para el FileField).
+- Rechazo: `400 INVALID_FILE_TYPE` (código nuevo del contrato, añadido
+  aditivamente a `ApiErrorCode` del frontend y al componente `ApiError`) y
+  `400 VALIDATION` para tamaño.
+- `BatchUploadSerializer` (nuevo, multipart de POST /batch) + validador
+  aplicado al FileField `document` de `documents.PowerValidation`
+  (migración `0002_alter_powervalidation_document`).
+- `python-magic>=0.4.27,<0.5` (pyproject/requirements) + `libmagic1` en el
+  Dockerfile. Extensión antivirus (ClamAV vía clamd) documentada como
+  extensión opcional en DEPLOYMENT §3.
+- Tests nuevos (17): unitarios de `detect_mime`/`validate_upload_file`
+  (PDF/PNG/JPEG válidos, EXE disfrazado de PDF, PNG renombrado, MIME
+  mentiroso, octet-stream tolerado, corrupto, vacío, oversize, stream en
+  posición 0, fallback sin libmagic) y de integración HTTP
+  (`test_upload_pdf_valid`, `test_upload_exe_disguised_as_pdf_rejected`,
+  `test_upload_oversize_rejected`, `test_upload_corrupt_pdf_rejected`,
+  PNG renombrado, vía JSON sin magic bytes).
+
+### Añadido (P2.10 — health checks profundos)
+- `apps/common/services.py` (nuevo): `check_database` (`SELECT 1`),
+  `check_redis` (`PING`, timeout 2 s), `check_celery`
+  (`control.inspect().ping()` timeout 2 s; modo EAGER declarado) y
+  `full_health` (agregado). Cada check devuelve `ComponentHealth`
+  (name, status ok/down, latency_ms, detail).
+- Endpoints: `GET /api/v1/health/db`, `/health/redis`, `/health/celery`
+  (públicos, 200/503 con latencia y detalle) y `GET /api/v1/health/full`
+  (agregado: 200 SOLO si los tres responden; 503 con detalle por
+  componente). `/health` shallow queda como sonda de liveness.
+- `/health/full` restringido a ADMIN o red interna: permiso
+  `IsAdminOrInternalHealthToken` con `X-Internal-Health-Token`
+  (`HEALTH_INTERNAL_TOKEN` en env) comparado en tiempo constante
+  (`hmac.compare_digest`).
+- docker-compose: healthcheck de `web` → `/health/db` (SELECT 1 real);
+  `worker` → `celery inspect ping` (el worker no sirve HTTP: decisión
+  declarada en el compose); `beat` → PID file (corrige el
+  `unhealthy` heredado del HEALTHCHECK de imagen).
+- Enum compartido `HealthStatus` (`ok|down`) con `ENUM_NAME_OVERRIDES`
+  (`HealthStatusEnum`): `spectacular --validate` sin warnings.
+- Tests nuevos (15): ok/down de los 3 componentes con dobles a nivel
+  primitivo, agregados ok/degradado, autorización de /health/full
+  (anónimo 401, examiner/supervisor 403, admin 200, token interno
+  válido/inválido).
+
+### Documentación
+- README: §16 "Seguridad y observabilidad operacional" (tabla de rate
+  limits con justificación, validación de uploads, health checks) y
+  variables nuevas (`NUM_PROXIES`, `UPLOAD_MAX_MB`, `HEALTH_INTERNAL_TOKEN`).
+- docs/DEPLOYMENT.md §3 (checklist) y §5 (Monitoreo: uso de /health/full
+  con Prometheus/Zabbix + token interno).
+- openapi.yaml + openapi.json regenerados (meta-test de sincronización
+  verde) y tipos TS (`generated.ts`) regenerados con
+  `check_ts_contract.sh --update`.
+
+## [1.7.0] — 2026-11-25 — Verificación de contrato: schemathesis contra la API real + tipos TS sincronizados (tarea de revisión senior)
+
+### Añadido
+- `scripts/run_schemathesis.sh` (nuevo): verificación de contrato reproducible
+  local y en CI — levanta un servidor efímero con `DEBUG=false` (o reusa uno
+  sano vía `/api/v1/health`), ejecuta migraciones + `seed_demo`, obtiene un
+  JWT de un usuario seed (login real) y fuzzing la API con
+  `schemathesis run openapi.yaml --checks all --stateful=links
+  --hypothesis-max-examples --workers` (`--experimental=openapi-3.1`;
+  exclusión de `/api/v1/auth/login` y `/api/v1/batch`; header JWT global;
+  JUnit en `reports/schemathesis.xml`; exit 0/1). Variables: `BASE_URL`,
+  `DATABASE_URL` (CI: PostgreSQL real), `SEED_USER/SEED_PASSWORD`,
+  `MAX_EXAMPLES`, `WORKERS`, `ST_EXTRA_ARGS`.
+- `scripts/check_ts_contract.sh` (nuevo): regenera los tipos del frontend con
+  openapi-typescript desde `openapi.yaml` y hace diff contra el committed
+  `src/shared/types/generated.ts`; divergencia -> exit 1 "contrato
+  desincronizado; regenera y commitea" (`--update` regenera).
+- `apps/common/tests/test_openapi_sync.py` (nuevo): meta-test
+  `test_openapi_is_up_to_date` — regenera el schema en un subprocesso
+  (`manage.py spectacular`) y compara con el committed (normalizando la línea
+  `info.version`: el release lo goberna APP_VERSION, no los serializers).
+  schemathesis corre FUERA de pytest (documentado en CI).
+- `.github/workflows/ci.yml`: job `schemathesis` (services postgres:16 +
+  redis:7, migraciones + seed vía el script, `check_ts_contract.sh`,
+  artifact del JUnit en fallo) en cada push/PR y nightly (schedule 03:00 —
+  el filtro por rutas openapi/serializers/views/urls queda SUBSUMIDO: se
+  ejecuta siempre, que es más estricto).
+- `requirements-dev.txt`: `schemathesis>=3.39,<4`.
+
+### Corregido (violaciones reales detectadas por schemathesis en su primer run)
+- **Propiedades snake_case en el schema vs camelCase en la API** (`job_id`
+  documentado, `jobId` respondido — divergencia masiva): hook
+  `postprocess_camel_case_properties` en `apps/common/schema.py`
+  (POSTPROCESSING_HOOKS tras `postprocess_schema_enums`): renombra
+  `properties`/`required` dentro de components/schemas (query/path/header
+  parameters intactos).
+- **Envelope de error global sin plasmar**: nuevo `ContractAutoSchema`
+  (`DEFAULT_SCHEMA_CLASS`) que documenta 400/401/403/404/429 en cada
+  operación con el componente `ApiError` {code, message, details?}; los 409
+  de negocio se declaran por endpoint (decision, analysis, feedback, retrain,
+  rollback, batch). El error `LISTA`: 25 operaciones tenían solo 200/204.
+- **404 del resolver de URLs en text/html** (Django default, sin DEBUG):
+  `handler404`/`handler500` JSON con el envelope para `/api/*`
+  (`apps/common/views.json_error_404/500` + `config/urls.py`); fuera de
+  `/api/` se conserva el comportamiento nativo.
+- **`message` de los 401 de refresh era un OBJETO** (simplejwt levanta
+  AuthenticationFailed con detail dict): normalizado a string en
+  `apps/common/exceptions.py` (contrato: message siempre string).
+- **`POST /exams/{id}/draft` devolvía 201 sin documentarlo** (schema decía
+  200): `responses={201: ...}` en `dictamen/views.py` (GenerateDraftView y
+  ExamDraftView.post; PATCH queda 200).
+- **500 real en `POST /admin/retrain`**: si un despliegue previo fue abortado
+  por la guardia de F1 (versión SHADOW, la activa no avanza), el siguiente
+  re-entrenamiento recalculaba el MISMO semver -> `UNIQUE constraint failed:
+  model_registry_modelversion.version`. Corregido con
+  `_next_free_version_string` (bump del patch hasta el primer semver libre;
+  el candado global `retrain` serializa los re-entrenamientos). Tests:
+  `apps/admin_ops/tests/test_retrain_version_collision.py` (2).
+- **Links de hipermedia para `--stateful=links`**: hook
+  `postprocess_contract_links` (GET /exams -> 13 operaciones con exam_id;
+  POST /analysis -> polling del job; GET /admin/model-versions -> rollback;
+  POST /users -> ciclo del usuario): el fuzzing "ciego" nunca acertaba UUIDs
+  (solo 404); ahora las cadenas stateful ejercitan recursos REALES.
+- **auth no aplicada (ignored_auth)**: `health` y `jobs/{id}` son públicos
+  por diseño (jobId = capability UUID): `auth=[]` en su schema.
+- `config/settings/dev.py`: `DEBUG` ahora por entorno (default true) para
+  poder correr el servidor de contrato con `DEBUG=false` (los handlers 404/
+  500 personalizados SOLO aplican sin DEBUG).
+
+### Cambiado
+- `openapi.yaml` regenerado (envelope de error + camelCase + links + 201 de
+  draft): **aditivo** — no cambia ningún nombre/shape ya consumido; el
+  frontend gana la documentación de errores y `generated.ts` alineado.
+- `src/shared/types/generated.ts` (nuevo, commiteado): tipos TS generados
+  desde openapi.yaml (openapi-typescript 7.13) — diff verificado en CI.
+- `README.md` §12 renombrado "OpenAPI y verificación de contrato" con §12.1
+  (diagrama de flujo + regeneración manual + qué detectó schemathesis) y
+  §15 criterios; §1 árbol con `scripts/`.
+
+### Contrato
+- `openapi.yaml` regenerado y SIN divergencia de comportamiento: schemathesis
+  `--checks all --stateful=links` **48 passed** (0 5xx / 0 undocumented /
+  0 auth ignorada) en 3 corridas consecutivas con 4 workers.
+- `python manage.py spectacular --settings config.settings.test --validate`
+  sin errores. El shape camelCase que el frontend consume estaba CORRECTO en
+  runtime (djangorestframework-camel-case) y ahora también en el schema.
+
 ## [1.6.0] — 2026-11-25 — Allowlist anti-RCE para AI_ENGINE_CLASS + hardening de permisos del .env (tarea de revisión senior)
 
 ### Añadido

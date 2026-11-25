@@ -20,7 +20,10 @@ class GenerateDraftView(APIView):
 
     permission_classes = [IsAuthenticated]
 
-    @extend_schema(request=None, responses=DraftDictamenSerializer)
+    @extend_schema(
+        request=None,
+        responses={201: DraftDictamenSerializer},  # generate_draft crea nueva versión
+    )
     def post(self, request: Request, exam_id: Any) -> Response:
         exam = get_exam_or_404(exam_id)
         draft = generate_draft(exam, request.user, request)
@@ -48,7 +51,7 @@ class ExamDraftView(GenerateDraftView, UpdateDraftView):
     POST y PATCH deben convivir en una única vista para la misma ruta.
     """
 
-    @extend_schema(request=None, responses=DraftDictamenSerializer)
+    @extend_schema(request=None, responses={201: DraftDictamenSerializer})  # noqa: D102
     def post(self, request: Request, exam_id: Any) -> Response:  # noqa: D102
         return super().post(request, exam_id)
 

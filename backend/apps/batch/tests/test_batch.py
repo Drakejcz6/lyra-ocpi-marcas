@@ -92,10 +92,23 @@ def test_post_formato_no_permitido_400(examiner_client):
 
 
 def test_post_multipart(examiner_client):
-    """POST /batch multipart con 2 archivos -> 201 y lote COMPLETED."""
+    """POST /batch multipart con 2 archivos -> 201 y lote COMPLETED.
+
+    Los fixtures llevan las firmas reales (hallazgo P2.3): desde la
+    validación de magic bytes, un PNG sin la firma \\x89PNG\\r\\n\\x1a\\n
+    (o un PDF sin %PDF-) se rechaza con 400 INVALID_FILE_TYPE.
+    """
     uploads = [
-        SimpleUploadedFile("marca-a.pdf", b"%PDF-1.4 contenido", content_type="application/pdf"),
-        SimpleUploadedFile("marca-b.png", b"\x89PNG data", content_type="image/png"),
+        SimpleUploadedFile(
+            "marca-a.pdf",
+            b"%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF",
+            content_type="application/pdf",
+        ),
+        SimpleUploadedFile(
+            "marca-b.png",
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02",
+            content_type="image/png",
+        ),
     ]
     response = examiner_client.post(
         BATCH_URL,

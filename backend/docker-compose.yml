@@ -41,6 +41,16 @@ services:
       - static:/app/staticfiles
     ports:
       - "8000:8000"
+    # Healthcheck profundo (hallazgo P2.10): /health/db verifica que la BD
+    # real responde (SELECT 1), no solo que el proceso vive. /health/full
+    # queda para el monitoreo externo (requiere HEALTH_INTERNAL_TOKEN o JWT
+    # ADMIN: DEPLOYMENT §5).
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/api/v1/health/db || exit 1"]
+      interval: 30s
+      timeout: 10s
+      start_period: 40s
+      retries: 3
     depends_on:
       db:
         condition: service_healthy
@@ -59,6 +69,17 @@ services:
     command: celery -A config worker -l info --concurrency=2
     volumes:
       - media:/app/media
+    # Healthcheck del worker (hallazgo P2.10): el worker Celery NO sirve HTTP,
+    # así que /health/db y /health/full no aplican aquí. La sonda equivalente
+    # es `inspect ping` vía el broker: el propio worker debe responder (y el
+    # Redis/broker crítico debe estar arriba). El estado de BD lo cubre el
+    # healthcheck de `web` y el monitoreo externo de /health/full.
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A config inspect ping --timeout 5 || exit 1"]
+      interval: 30s
+      timeout: 15s
+      start_period: 40s
+      retries: 3
     depends_on:
       db:
         condition: service_healthy
@@ -75,6 +96,15 @@ services:
       CELERY_TASK_ALWAYS_EAGER: "false"
       ALLOWED_HOSTS: "*"
     command: celery -A config beat -l info
+    # Beat no es un worker (no responde a `inspect ping`) ni sirve HTTP: la
+    # sonda es el PID file que escribe (proceso vivo). Sin esto heredaría el
+    # HEALTHCHECK del Dockerfile (curl :8000) y aparecería `unhealthy`.
+    healthcheck:
+      test: ["CMD-SHELL", "kill -0 $$(cat /app/celerybeat.pid) || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
     depends_on:
       db:
         condition: service_healthy

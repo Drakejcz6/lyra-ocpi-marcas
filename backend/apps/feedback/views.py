@@ -1,7 +1,7 @@
 """Vistas de feedback: registro (idempotente) y conteo pendiente."""
 
 from django.shortcuts import get_object_or_404
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -12,6 +12,7 @@ from apps.common.idempotency import (
     idempotent,
     replay_header_parameter,
 )
+from apps.common.schema import ApiErrorSerializer
 from apps.common.serializers import OkSerializer, PendingFeedbackCountSerializer
 from apps.exams.selectors import visible_to
 from apps.feedback.serializers import FeedbackInputSerializer
@@ -29,7 +30,16 @@ class FeedbackView(APIView):
 
     @extend_schema(
         request=FeedbackInputSerializer,
-        responses={200: OkSerializer},
+        responses={
+            200: OkSerializer,
+            409: OpenApiResponse(
+                response=ApiErrorSerializer,
+                description=(
+                    "409 IDEMPOTENCY_CONFLICT: la misma Idempotency-Key fue usada "
+                    "con un cuerpo distinto (o por otro usuario)."
+                ),
+            ),
+        },
         parameters=[idempotency_header_parameter(required=True), replay_header_parameter()],
     )
     @idempotent(scope="feedback", required=True)

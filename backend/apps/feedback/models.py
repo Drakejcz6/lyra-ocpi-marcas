@@ -43,6 +43,14 @@ class Feedback(UUIDModel, TimeStampedModel):
     human_decision_snapshot = models.JSONField("snapshot decisión humana", default=dict, blank=True)
     used_in_training = models.BooleanField("usado en entrenamiento", default=False, db_index=True)
     training_batch_id = models.UUIDField("lote de entrenamiento", null=True, blank=True)
+    # Retención (hallazgo P2.5): marca de anonimización. El feedback consumido
+    # por el entrenamiento que sale de la ventana RETENTION_FEEDBACK_DAYS se
+    # anonimiza (justification -> "[purged]") y NUNCA se borra: se preservan
+    # los agregados y la trazabilidad del entrenamiento con minimización de
+    # datos personales. Índice para el barrido idempotente de la purga.
+    anonymized_at = models.DateTimeField(
+        "anonimizado", null=True, blank=True, editable=False, db_index=True
+    )
 
     class Meta:
         verbose_name = "feedback"

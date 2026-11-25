@@ -425,6 +425,8 @@ export type ApiErrorCode =
   | 'NOT_FOUND'
   | 'VALIDATION'
   | 'CONFLICT'
+  /** Contenido subido fuera de la lista blanca o incoherente con su MIME/extensión (magic bytes, P2.3). */
+  | 'INVALID_FILE_TYPE'
   | 'SERVER'
   | 'NETWORK'
   | 'UNKNOWN';

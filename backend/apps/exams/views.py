@@ -3,7 +3,7 @@
 from django.db.models import QuerySet
 from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import status
 from rest_framework.generics import ListAPIView, RetrieveAPIView
 from rest_framework.permissions import IsAuthenticated
@@ -17,6 +17,7 @@ from apps.common.idempotency import (
     replay_header_parameter,
 )
 from apps.common.pagination import DefaultPagination
+from apps.common.schema import ApiErrorSerializer
 from apps.common.serializers import JobIdResponseSerializer
 from apps.exams import services
 from apps.exams.models import Exam
@@ -63,7 +64,16 @@ class ExamDetailView(RetrieveAPIView):
 
 @extend_schema(
     request=None,
-    responses={200: JobIdResponseSerializer},
+    responses={
+        200: JobIdResponseSerializer,
+        409: OpenApiResponse(
+            response=ApiErrorSerializer,
+            description=(
+                "409 ANALYSIS_IN_PROGRESS: ya existe un análisis en curso para el "
+                "examen (candado lógico en Redis); espere a que el job termine."
+            ),
+        ),
+    },
     parameters=[idempotency_header_parameter(required=False), replay_header_parameter()],
 )
 class StartAnalysisView(APIView):

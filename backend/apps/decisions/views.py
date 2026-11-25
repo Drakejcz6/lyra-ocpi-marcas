@@ -1,7 +1,7 @@
 """Vistas de decisiones: POST /exams/{id}/decision (idempotente)."""
 
 from django.shortcuts import get_object_or_404
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -12,6 +12,7 @@ from apps.common.idempotency import (
     idempotent,
     replay_header_parameter,
 )
+from apps.common.schema import ApiErrorSerializer
 from apps.common.serializers import OkSerializer
 from apps.decisions.serializers import DecisionInputSerializer
 from apps.decisions.services import submit_decision
@@ -30,7 +31,18 @@ class DecisionView(APIView):
 
     @extend_schema(
         request=DecisionInputSerializer,
-        responses={200: OkSerializer},
+        responses={
+            200: OkSerializer,
+            409: OpenApiResponse(
+                response=ApiErrorSerializer,
+                description=(
+                    "Conflictos de negocio: ANALYSIS_INCOMPLETE (el análisis no está "
+                    "completo), DECISION_ALREADY_TAKEN (ya existe decisión para el "
+                    "examen) o IDEMPOTENCY_CONFLICT (misma Idempotency-Key con cuerpo "
+                    "distinto)."
+                ),
+            ),
+        },
         parameters=[idempotency_header_parameter(required=True), replay_header_parameter()],
     )
     @idempotent(scope="decision", required=True)

@@ -53,6 +53,13 @@ class RetrainJob(UUIDModel, TimeStampedModel):
     started_at = models.DateTimeField("iniciado", null=True, blank=True)
     finished_at = models.DateTimeField("finalizado", null=True, blank=True)
     error_message = models.TextField("error", blank=True, default="")
+    # Alerta operativa (hallazgo P2.6): marca de idempotencia del envío de la
+    # alerta MODEL_DEPLOY_ABORTED (log JSON + email + webhook). El envío se
+    # reclama con un UPDATE condicional atómico sobre alert_sent_at IS NULL:
+    # un reintento del task o una doble llamada nunca duplican la alerta.
+    alert_sent_at = models.DateTimeField(
+        "alerta enviada", null=True, blank=True, editable=False
+    )
 
     class Meta:
         ordering = ["-created_at"]

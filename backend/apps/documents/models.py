@@ -4,6 +4,7 @@ from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
 from apps.common.models import TimeStampedModel, UUIDModel
+from apps.common.validators import validate_document_file
 
 
 class PowerValidation(UUIDModel, TimeStampedModel):
@@ -23,7 +24,16 @@ class PowerValidation(UUIDModel, TimeStampedModel):
         related_name="power_validation",
         verbose_name="examen",
     )
-    document = models.FileField("documento", null=True, blank=True, upload_to="poderes/%Y/%m/")
+    # Validación de magic bytes al cargar (hallazgo P2.3): cubre el admin de
+    # Django y cualquier vía que pase por full_clean. La vía principal de
+    # archivos es POST /batch (BatchUploadSerializer), que valida en la vista.
+    document = models.FileField(
+        "documento",
+        null=True,
+        blank=True,
+        upload_to="poderes/%Y/%m/",
+        validators=[validate_document_file],
+    )
     document_name = models.CharField("nombre del documento", max_length=255, blank=True, default="")
     ocr_text = models.TextField("texto OCR", blank=True, default="")
     fields = models.JSONField("campos extraídos", default=dict, blank=True)

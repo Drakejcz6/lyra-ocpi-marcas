@@ -1,0 +1,432 @@
+     1→# OCPI Backend — Sistema de Examen Sustantivo de Marcas
+     2→
+     3→Backend Django 5 + DRF para la Oficina Cubana de la Propiedad Industrial (OCPI).
+     4→Implementa **1:1 el contrato REST** ya tipado en el frontend Next.js
+     5→(`src/shared/types/index.ts` y `src/shared/api/api-client.ts`) y expone un
+     6→motor de IA desacoplado (aprendizaje activo, Human-in-the-loop) con Celery +
+     7→Redis, auditoría inmutable y OpenAPI 3.1 como fuente de verdad.
+     8→
+     9→- Contrato: `/api/v1` (JSON, camelCase automático), errores `{code, message, details?}`,
+    10→  paginación `{count, next, previous, results}` con `page`/`pageSize`.
+    11→- Docs interactivas: `http://localhost:8000/api/docs` · Schema: `/api/schema.yaml` · Health: `/api/v1/health`.
+    12→
+    13→---
+    14→
+    15→## 1. Arquitectura
+    16→
+    17→Monolito modular (Service Layer + Selectors), 17 apps con responsabilidad única:
+    18→
+    19→| App | Responsabilidad |
+    20→|---|---|
+    21→| `common` | Modelos base, PII cifrada (AES-256-GCM), errores, permisos por rol, paginación, jobs (polling), health |
+    22→| `accounts` | `User` (roles `EXAMINER/SUPERVISOR/ADMIN`), JWT (login/refresh/logout/me), CRUD `/users` |
+    23→| `audit` | `AuditEvent` con **cadena de hash SHA-256** verificable + bitácora global |
+    24→| `ai_engine` | Interfaz `AIEngine` + `StubAIEngine` determinista + registry (patrón Adapter) |
+    25→| `exams` | `Exam/Applicant/Representative/ExamProduct`, lista con filtros, detalle, análisis IA (job Celery) |
+    26→| `trademarks` | Registro de marcas de referencia (corpus para el motor real) |
+    27→| `interference` | Interferencias visuales/fonéticas/semánticas/conceptuales (ordenadas por score) |
+    28→| `niza` | Validación de productos/servicios contra la Clasificación de Niza |
+    29→| `distinctiveness` | Distintividad/descriptividad/genéricidad + normativa citada |
+    30→| `documents` | Validación de Poder (OCR + bounding boxes + regla de fechas) |
+    31→| `dictamen` | Borrador de dictamen (IA/humano, versiones) + **exportación PDF real (WeasyPrint)** |
+    32→| `decisions` | Human-in-the-loop: accept/correct/reject con reglas de negocio |
+    33→| `feedback` | Retroalimentación para re-entrenamiento + conteo pendiente + cron de 100 feedback |
+    34→| `admin_ops` | Re-entrenamiento manual/automático + monitoreo (métricas y deriva) |
+    35→| `model_registry` | Versiones del modelo + rollback con guardia de F1 (>5%) |
+    36→| `batch` | Procesamiento por lotes (multipart o JSON, ≤10 archivos) |
+    37→| `glossary` | Glosario Niza con búsqueda `?q=` |
+    38→| `dashboard` | **Agregación server-side del panel** (GET /dashboard/summary, cache Redis 60 s) |
+    39→
+    40→**Principios:** las vistas solo orquestan HTTP; la lógica vive en `services.py`;
+    41→las consultas complejas en `selectors.py`; los serializers solo validan/serializan;
+    42→toda acción relevante genera `AuditEvent` en transacción atómica.
+    43→
+    44→```
+    45→backend/
+    46→├── config/            # settings (base/dev/prod/test), urls, celery, wsgi/asgi
+    47→├── apps/              # 17 apps feature-based (models/serializers/views/urls/
+    48→│                      #   permissions/services/selectors/tasks/admin/tests)
+    49→├── scripts/           # run_schemathesis.sh · check_ts_contract.sh (contrato)
+    50→├── docs/              # REAL_AI_ENGINE.md · DEPLOYMENT.md
+    51→├── openapi.yaml/.json # OpenAPI 3.1 generado (fuente de verdad)
+    52→├── docker-compose.yml # db + redis + web + worker + beat (+ nginx opcional)
+    53→└── nginx/             # proxy inverso de ejemplo
+    54→```
+    55→
+    56→## 2. Stack
+    57→
+    58→Python 3.12 · Django 5.2 · DRF 3.16 · simplejwt (rotación + blacklist) ·
+    59→celery 5 + redis 7 · drf-spectacular (OpenAPI 3.1) · djangorestframework-camel-case ·
+    60→django-filter · PostgreSQL 16 (SQLite solo para pruebas) · WeasyPrint (PDF) ·
+    61→argon2 · cryptography (AES-256-GCM) · pytest + factory_boy + freezegun ·
+    62→ruff + black + mypy. Gestor canónico: **uv** (alternativa pip documentada).
+    63→
+    64→## 3. Puesta en marcha (local)
+    65→
+    66→```bash
+    67→cd backend
+    68→# Opción uv (recomendada)
+    69→uv venv .venv && uv pip install --python .venv/bin/python -r requirements-dev.txt
+    70→# Opción pip
+    71→python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+    72→
+    73→cp .env.example .env          # ajustar SECRET_KEY / DATABASE_URL / PII_ENCRYPTION_KEY
+    74→source .venv/bin/activate
+    75→python manage.py migrate
+    76→python manage.py seed_demo    # datos demo (usuarios, 20+ exámenes, versiones, glosario)
+    77→python manage.py runserver    # http://localhost:8000/api/v1/health
+    78→```
+    79→
+    80→### Variables de entorno (`.env`, ver `.env.example`)
+    81→
+    82→| Variable | Descripción |
+    83→|---|---|
+    84→| `SECRET_KEY` | Clave Django (obligatoria en prod). `python -c "import secrets; print(secrets.token_urlsafe(64))"` |
+    85→| `DEBUG` | `true` solo desarrollo |
+    86→| `DATABASE_URL` | `postgres://ocpi:ocpi@localhost:5432/ocpi` (prod) · SQLite solo pruebas |
+    87→| `REDIS_URL` | Broker Celery y cache; vacío → LocMem + broker en memoria |
+    88→| `CELERY_TASK_ALWAYS_EAGER` | `true`: tareas inline (desarrollo sin worker) |
+    89→| `CORS_ALLOWED_ORIGINS` | Orígenes del frontend Next.js |
+    90→| `AI_ENGINE_CLASS` | Clase que implementa `AIEngine` (default: stub). **Solo se aceptan rutas en `AI_ENGINE_ALLOWLIST`** (allowlist anti-RCE, ver §11.1) |
+    91→| `AI_ENGINE_ALLOWLIST_OVERRIDE` | Override coma-separada de la allowlist del motor de IA — **solo desarrollo/pruebas** (se honra únicamente con `DEBUG=true`; en prod se ignora con warning). Ver §11.1 |
+    92→| `AI_STUB_LATENCY` | Latencia simulada del stub (segundos) |
+    93→| `PII_ENCRYPTION_KEY` | Clave AES-256 (32 bytes b64) para PII en reposo (generación v1 / compatibilidad). `python -c "import os,base64; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"` |
+    94→| `PII_ENCRYPTION_KEY_CURRENT` / `PII_ENCRYPTION_KEY_PREVIOUS` / `PII_KEY_VERSION_CURRENT` | Keyring multi-versión de PII (hallazgo 5): clave vigente, clave anterior (N-1, solo convivencia) y generación vigente N. Procedimiento de rotación: DEPLOYMENT §4.4 |
+    95→| `APP_VERSION` / `ALLOWED_HOSTS` / `ADMIN_ALERT_EMAIL` | Metadatos y alertas |
+    96→
+    97→> Nota: si `DATABASE_URL` ya existe en el shell (p. ej. sandbox con Prisma),
+    98→> prevalece sobre `.env`; sobrescríbala al invocar `manage.py`.
+    99→
+   100→## 4. Docker (intranet OCPI)
+   101→
+   102→```bash
+   103→cp .env.example .env               # en prod: SECRET_KEY, PII_ENCRYPTION_KEY, ALLOWED_HOSTS reales
+   104→docker compose up -d               # db + redis + web + worker + beat (healthcheck /api/v1/health)
+   105→docker compose --profile nginx up -d   # añade proxy nginx (puerto 80) con estáticos/media
+   106→docker compose exec web python manage.py seed_demo
+   107→```
+   108→
+   109→`docker/entrypoint.sh` aplica migraciones y recopila estáticos en cada arranque.
+   110→TLS 1.3 se termina en el edge (nginx/traefik); Django refuerza HSTS/cookies/SSL redirect
+   111→(ver `config/settings/prod.py` y `docs/DEPLOYMENT.md`).
+   112→
+   113→## 5. Tests y calidad
+   114→
+   115→```bash
+   116→python -m pytest -q                                   # suite completa sobre PostgreSQL 16 REAL (pgserver embebido; 202 tests)
+   117→python -m pytest -q -m "not slow"                      # sin el test de rendimiento 200k
+   118→OCPI_TEST_SQLITE=1 python -m pytest -q                 # carril SQLite rápido (5 postgres_only se saltan; guardas de portabilidad activas)
+   119→TEST_DATABASE_URL=postgres://ocpi:ocpi@localhost:5432/ocpi python -m pytest -q   # PostgreSQL externa (docker compose up -d db)
+   120→python -m pytest -q -m postgres_only                   # solo pruebas vendor PostgreSQL (triggers append-only, ver §8)
+   121→python -m pytest -q apps/common/tests/test_db_portability.py   # guardas de portabilidad (corren en TODOS los carriles)
+   122→python -m pytest -q --cov=apps.accounts --cov=apps.exams --cov=apps.decisions \
+   123→  --cov=apps.feedback --cov=apps.admin_ops --cov=apps.model_registry \
+   124→  --cov=apps.audit --cov=apps.dashboard --cov-report=term-missing \
+   125→  --cov-fail-under=80   # gate ≥80% (CI, sobre PostgreSQL)
+   126→ruff check . && black --check . && mypy                # estilo + tipos
+   127→python manage.py spectacular --validate               # schema sin errores
+   128→```
+   129→
+   130→Cobertura actual de las apps críticas: **85.3%** (gate 80%); la app `dashboard`
+   131→está al **100%**. Cada regla de negocio tiene su test (`business_rule` marker en
+   132→los casos clave). El test de rendimiento del dashboard corre dentro de la suite
+   133→marcado `@pytest.mark.slow` (200 000 registros: primera llamada <2 s, cache <100 ms;
+   134→excluido en CI por estabilidad de tiempos, igual que en los hallazgos previos).
+   135→
+   136→### 5.1 Base de datos en tests (decisión del hallazgo 4)
+   137→
+   138→**Los tests corren sobre la MISMA base de datos que producción.** El informe de
+   139→auditoría (docs/APPS_AUDIT_DB_COMPAT.md) certificó que el esquema es 100%
+   140→portable (0 ArrayField/HStoreField/GinIndex/contrib.postgres; 16 JSONField usados
+   141→solo como almacenamiento), así que no había nada que migrar: el riesgo real era
+   142→que SQLite valide MENOS que PostgreSQL (triggers append-only ausentes,
+   143→`select_for_update` no-op, collation distinta). Por eso:
+   144→
+   145→| Carril | Comando | Qué valida |
+   146→|---|---|---|
+   147→| **PostgreSQL 16 real** (autoritativo, por defecto) | `pytest` | Suite completa + triggers del hallazgo 3 + locks de fila del hallazgo 2. Sin docker: pgserver embebido (pgdata `/tmp/ocpi-pgtest`) se arranca/reutiliza automáticamente |
+   148→| PostgreSQL externa (CI / intranet) | `TEST_DATABASE_URL=... pytest` | Idem, contra el service container `postgres:16` de CI o la BD de la intranet |
+   149→| SQLite rápido (explícito) | `OCPI_TEST_SQLITE=1 pytest` | Portabilidad del modelo; los tests `postgres_only` se saltan con justificación |
+   150→
+   151→- La resolución del vendor vive en `config/__init__.py` (se ejecuta siempre
+   152→  antes de `config.settings.*`; sin efectos fuera de pytest: mypy y manage.py
+   153→  no arrancan PostgreSQL).
+   154→- Guardas de portabilidad ejecutables (`apps/common/tests/test_db_portability.py`):
+   155→  fallan si alguien reintroduce campos/índices de `django.contrib.postgres`,
+   156→  lookups JSON divergentes (`payload__contains`), o si la suite por defecto
+   157→  dejara de correr sobre PostgreSQL.
+   158→- Los tests que simulan al atacante de máximos privilegios (`test_audit_chain.py`)
+   159→  usan `session_replication_role = replica` (solo superusuario PG) y corren
+   160→  sobre PostgreSQL real en cada corrida.
+   161→- Limitaciones declaradas del carril SQLite (residuales, aceptadas): collation
+   162→  de LIKE/ORDER BY solo pliega ASCII, `select_for_update` no-op, triggers
+   163→  plpgsql no aplican. La suite PostgreSQL es la fuente de verdad; SQLite nunca.
+   164→
+   165→## 6. Dashboard (agregación server-side, hallazgo de revisión cerrado)
+   166→
+   167→El frontend declaraba "4 métricas, gráfico semanal, casos de atención y de baja
+   168→confianza", pero `GET /exams` devuelve `Paginated<ExamSummary>`: computar el
+   169→panel en el cliente sobre 200 000 expedientes exigiría ~2 000 llamadas HTTP
+   170→(violación de RNF1 y RNF03). El hallazgo se cerró con un endpoint agregado:
+   171→
+   172→```
+   173→GET /api/v1/dashboard/summary        (IsAuthenticated + IsExaminerOrAbove)
+   174→→ {"data": {totalPending, totalInAnalysis, totalLowConfidence,
+   175→            avgResolutionTimeSeconds, weeklySeries[12], byNizaClass[≤10],
+   176→            lastUpdated}}
+   177→```
+   178→
+   179→- **Todo en SQL** (`annotate/values/aggregate`): cero filas de examen llegan a
+   180→  Python; solo los cubos agregados (≤ 12 + 10 filas). 4 consultas en total.
+   181→- **Cache Redis 60 s** con key `dashboard:summary:v1`; invalidación por señal
+   182→  `post_save` de `Exam` + invalidación explícita al terminar `run_analysis`.
+   183→- **Rendimiento medido** (test `dashboard_performance_200k`, SQLite en memoria):
+   184→  primera llamada **920 ms**, segunda **1.4 ms** con cache (límites: 2 s / 100 ms).
+   185→- Definiciones de cada métrica y el sobre `{data: ...}` quedan en
+   186→  `openapi.yaml` (componentes `DashboardSummary`, `DashboardWeeklyPoint`,
+   187→  `DashboardNizaClassPoint`) y en el tipo TS `src/shared/types/dashboard.ts`
+   188→  del frontend (listo para el hook `useDashboardSummary`).
+   189→
+   190→## 7. Concurrencia e idempotencia (hallazgo de revisión cerrado)
+   191→
+   192→Reintentos de red y doble submit no duplican operaciones ni pierden decisiones:
+   193→cada endpoint crítico combina un mecanismo de base de datos (bloqueo pesimista
+   194→de fila) con un mecanismo de Redis (Idempotency-Key / candados SETNX), y toda
+   195→transición relevante audita en la misma transacción atómica.
+   196→
+   197→| Endpoint | Mecanismo de concurrencia | Mecanismo de idempotencia | Errores esperados |
+   198→|---|---|---|---|
+   199→| `POST /exams/{id}/decision` | `transaction.atomic` + `select_for_update` sobre `Exam` + `UniqueConstraint unique_decision_per_exam` | Header **obligatorio** (`required=True`) | 400 `IDEMPOTENCY_KEY_REQUIRED`; 409 `IDEMPOTENCY_CONFLICT`; 409 `DECISION_ALREADY_TAKEN` |
+   200→| `POST /exams/{id}/feedback` | `transaction.atomic` + `select_for_update` sobre `Exam` | Header **obligatorio** | 400 `IDEMPOTENCY_KEY_REQUIRED`; 409 `IDEMPOTENCY_CONFLICT` |
+   201→| `POST /exams/{id}/analysis` | Candado SETNX `analysis:{exam_id}` (TTL 600 s) + `select_for_update` y re-chequeo de estado bajo lock | Header opcional (se honra si viaja) | 409 `ANALYSIS_IN_PROGRESS` |
+   202→| `POST /batch` | Worker reclama el lote con `select_for_update` (transición PROCESSING) | Header **obligatorio** | 400 `IDEMPOTENCY_KEY_REQUIRED`; 409 `IDEMPOTENCY_CONFLICT` |
+   203→| `POST /admin/model-versions/{id}/rollback` | `select_for_update` sobre versión objetivo + ACTIVE (orden fijo anti-deadlock) + restricción parcial `unique_active_model_version` | Header opcional | 409 `ALREADY_ACTIVE`; 409 `F1_DEGRADATION`; 409 `ROLLBACK_IN_PROGRESS` |
+   204→| `POST /admin/retrain` | Candado SETNX global `retrain` (TTL 2 h) + restricción parcial `unique_retrainjob_single_running` | Header opcional | 409 `RETRAIN_IN_PROGRESS` |
+   205→
+   206→Cómo funciona la capa de idempotencia (`apps/common/idempotency.py`):
+   207→
+   208→- El frontend genera un **UUID v4 por envío** (no por reintento de red) y lo
+   209→  manda en el header `Idempotency-Key` (`crypto.randomUUID()`; fallback RFC
+   210→  4122 para navegadores viejos). Los reintentos del transport reutilizan la
+   211→  misma clave.
+   212→- El backend guarda SHA-256 de `(scope, user_id, cuerpo canónico)` + la
+   213→  respuesta 2xx en Redis bajo `idempotency:{scope}:{key}` durante
+   214→  `IDEMPOTENCY_TTL_SECONDS` (default 86400).
+   215→- Misma clave + mismo cuerpo → **replay** de la respuesta original con el
+   216→  header `X-Idempotent-Replay: true` (sin re-ejecutar negocio).
+   217→- Misma clave + cuerpo distinto (o clave de otro usuario) → 409
+   218→  `IDEMPOTENCY_CONFLICT`.
+   219→- Clave ausente en los tres endpoints que la exigen → 400
+   220→  `IDEMPOTENCY_KEY_REQUIRED`.
+   221→- Redis caído → la operación se ejecuta sin idempotencia y se registra un
+   222→  warning (degradación controlada; nunca un 500 al cliente).
+   223→- Interruptor de emergencia: `IDEMPOTENCY_ENABLED=false` (env).
+   224→
+   225→Los candados (`apps/common/locks.py`) son SETNX con TTL vía `cache.add`; si el
+   226→proceso dueño muere, el TTL libera el candado sin intervención manual. La suite
+   227→de concurrencia (threads + barrier, 22 tests en 5 archivos) corre verde de
+   228→forma estable (≥55 ejecuciones consecutivas en el entorno de pruebas).
+   229→
+   230→## 8. Inmutabilidad de auditoría (hallazgo de revisión cerrado)
+   231→
+   232→El `hash_chain` SHA-256 **detecta** manipulación, pero un admin de BD con acceso
+   233→directo podría `DELETE` + recomputar la cadena. La auditoría es ahora
+   234→**append-only en 4 capas** (defensa en profundidad; cada capa acota al atacante
+   235→o al accidente que la anterior no cubre):
+   236→
+   237→| Capa | Mecanismo | Qué bloquea/detecta |
+   238→|---|---|---|
+   239→| 1. Datos | `hash_chain` SHA-256 encadenado + `verify_audit_chain` | CUALQUIER modificación de datos, incluso SQL crudo como superusuario |
+   240→| 2. ORM | `AuditEvent.save()` (pk existente) y `.delete()` lanzan `NotImplementedError` ANTES de tocar la BD | Accidentes de código Django (admin, fixtures, código futuro) en cualquier vendor |
+   241→| 3. BD | Triggers PostgreSQL `audit_event_no_update` / `audit_event_no_delete` (migración `0002_audit_append_only`) | UPDATE/DELETE directos con el rol de la app; error `audit_event is append-only (operation: ...)` |
+   242→| 4. Permisos | `REVOKE UPDATE, DELETE ON audit_auditevent FROM ocpi_app;` (DEPLOYMENT §4.2) | La capa definitiva si alguien dropeara los triggers |
+   243→
+   244→- Migración **reversible** (`0002_audit_append_only`): el DDL del hallazgo
+   245→  (`prevent_audit_modification` + 2 triggers `BEFORE UPDATE/DELETE`) corre vía
+   246→  `RunPython` con vendor guard — en la suite SQLite es no-op y contra
+   247→  PostgreSQL emite exactamente el SQL especificado (`CREATE OR REPLACE
+   248→  TRIGGER` requiere PostgreSQL ≥ 14; prod usa 16).
+   249→- El FK `actor` pasó de `SET_NULL` a `PROTECT`: con triggers activos, un
+   250→  borrado físico de usuario dispararía un UPDATE sobre audit (cascada `SET
+   251→  NULL`) y moriría con el error del trigger; `PROTECT` lo impide a nivel ORM
+   252→  con el error correcto. El flujo soportado sigue siendo soft-delete
+   253→  (`accounts.services.deactivate_user`).
+   254→- `verify_audit_chain` (cron de integridad) ahora verifica TAMBIÉN los
+   255→  triggers vía `information_schema.triggers`:
+   256→  **exit 0** OK · **exit 1** cadena rota · **exit 2** triggers ausentes
+   257→  (manipulación del schema o migración sin aplicar).
+   258→- El FK protegido implica: ningún flujo de la app elimina usuarios
+   259→  físicamente; el borrado es lógico (`is_active=False`) y el admin de Django
+   260→  ya no puede eliminar un usuario con eventos de auditoría.
+   261→
+   262→Verificación (la suite COMPLETA corre sobre PostgreSQL 16 real desde el
+   263→hallazgo 4 — pgserver embebido, sin servicios):
+   264→
+   265→```bash
+   266→python -m pytest apps/audit -q    # 19/19 verdes sobre PG real (suite completa: 185)
+   267→```
+   268→
+   269→Las pruebas de triggers llevan `@pytest.mark.postgres_only` y corren SIEMPRE
+   270→en la corrida por defecto (PostgreSQL real); solo el carril explícito
+   271→`OCPI_TEST_SQLITE=1` las salta (hook en `conftest.py`, decisión del hallazgo
+   272→4 en README §5.1). En PG real, los tests de manipulación de
+   273→`test_audit_chain.py` ejecutan el UPDATE con
+   274→`session_replication_role = replica` (solo superusuario): modelan al atacante
+   275→de máximos privilegios contra quien sigue protegiendo la capa 1 (hash chain).
+   276→
+   277→## 9. Conexión con el frontend (Next.js ya construido)
+   278→
+   279→El frontend tiene el mismo contrato; para pasar de mocks a Django real **sin tocar
+   280→componentes**:
+   281→
+   282→```bash
+   283→# .env.local del frontend
+   284→NEXT_PUBLIC_USE_MOCKS=false
+   285→NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
+   286→```
+   287→
+   288→- CORS: añade el origen del frontend a `CORS_ALLOWED_ORIGINS` del backend.
+   289→- Login de demo (seed): `examinador1 / OcpiExamen#2025`, `supervisor1 / OcpiSupervisor#2025`,
+   290→  `admin1 / OcpiAdmin#2025`.
+   291→- Flujo verificado E2E: login por rol → cola de exámenes → análisis (job con progreso) →
+   292→  pestañas Interferencias/Niza/Distintividad/Documentación → dictamen (generar/editar/PDF) →
+   293→  decisión accept/correct/reject con justificación → feedback → auditoría →
+   294→  re-entrenamiento/rollback (admin) → lote → glosario.
+   295→- El dashboard del frontend conserva su comportamiento anterior (agrega desde
+   296→  `GET /exams`); el contrato del nuevo endpoint ya está listo en
+   297→  `shared/types/dashboard.ts` — migrarlo es solo añadir `useDashboardSummary`
+   298→  y apuntar `dashboard.metrics()` a `GET /dashboard/summary` (sin tocar componentes).
+   299→
+   300→## 10. Reglas de negocio (backend, no solo UI)
+   301→
+   302→| # | Regla | Implementación | Tests |
+   303→|---|---|---|---|
+   304→| 1 | Confianza <70% ⇒ revisión humana obligatoria; >90% opción opcional sin forzar | `exams/tasks.run_analysis` (flag `requires_human_review`), UI decide | `test_exams_analysis` |
+   305→| 2 | Corrección/rechazo exigen justificación ≥20 | `Decision` CheckConstraint + serializers | `test_decisions` |
+   306→| 3 | Re-entrenamiento automático cada 100 feedback; manual solo ADMIN | `feedback/tasks.check_pending_feedback` (beat) + `admin_ops` | `test_feedback`, `test_admin_ops` |
+   307→| 4 | Rollback/despliegue aborta si F1 cae >5% | `model_registry.services` + `admin_ops.tasks` | `test_admin_ops` |
+   308→| 5 | Poder anterior a la presentación; si no, inválido | `ai_engine/stub.ocr_power` + `documents` | `test_stub`, `test_dictamen` |
+   309→| 6 | Auditoría inmutable con hash_chain SHA-256 | `audit/services` + `verify_audit_chain` + triggers append-only (0002) | `test_audit_chain`, `test_audit_append_only` |
+   310→| 7 | Solo feedback `used_in_training=False` entra al batch; se marcan al completar | `admin_ops/tasks.retrain_model` | `test_feedback` |
+   311→| 8 | Aprendizaje activo: feedback negativo pesa 3x | `ai_engine/stub.sampling_weight` (placeholder documentado) | `test_stub` |
+   312→| 9 | Sin decisión si el análisis no está completo (409 `ANALYSIS_INCOMPLETE`) | `decisions.services` | `test_decisions` |
+   313→| 10 | Sin dictamen aprobatorio si el poder es inválido (409 `POWER_INVALID`) | `decisions.services` + `dictamen.services.export_pdf` | `test_decisions`, `test_dictamen` |
+   314→
+   315→## 11. Integrar el modelo de IA real
+   316→
+   317→`AI_ENGINE_CLASS` apunta a cualquier clase que implemente
+   318→`apps.ai_engine.interfaces.AIEngine` (5 métodos + DTOs). Guía completa para el
+   319→equipo de ML: **docs/REAL_AI_ENGINE.md**. No se toca DRF.
+   320→
+   321→### 11.1 Seguridad de `AI_ENGINE_CLASS` (allowlist anti-RCE)
+   322→
+   323→`get_ai_engine()` instancia la clase por `import_string`, y **importar una ruta
+   324→ejecuta su código de módulo**: sin control, un `.env` comprometido podría apuntar
+   325→`AI_ENGINE_CLASS=os.system` y ejecutar código arbitrario en el worker Celery o
+   326→en gunicorn. Mitigación en 4 capas (`apps/ai_engine/registry.py`):
+   327→
+   328→| Capa | Mecanismo | Qué bloquea |
+   329→|---|---|---|
+   330→| 1. Allowlist antes del import | `AI_ENGINE_ALLOWLIST = frozenset({"apps.ai_engine.stub.StubAIEngine", "apps.ai_engine.real.RealAIEngine"})` | `get_ai_engine()` valida la ruta **ANTES** de `import_string`: una ruta no registrada **jamás se importa** (error `ImproperlyConfigured` con la lista permitida) |
+   331→| 2. Override solo en dev/pruebas | `AI_ENGINE_ALLOWLIST_OVERRIDE` (env, coma-separada) se suma a la allowlist **solo con `DEBUG=true`** | En prod (`DEBUG` es `False` hardcodeado en `config/settings/prod.py`) el override se **ignora con warning**: quien comprometa el `.env` no puede abrirse una segunda puerta por env var |
+   332→| 3. Fail-fast de producción | `config/settings/prod.py` valida al cargar settings | Un `.env` manipulado no arranca el worker/gunicorn: el despliegue falla en el boot, no en el primer análisis |
+   333→| 4. Validación de interfaz | `isinstance(engine, AIEngine)` tras el import | Rutas permitidas que no implementen la ABC (defensa en profundidad) |
+   334→
+   335→- **Para producción la extensión es por código, no por entorno**: el PR de
+   336→  integración del motor real registra la clase en `AI_ENGINE_ALLOWLIST`
+   337→  (paso previo documentado en `docs/REAL_AI_ENGINE.md` §2).
+   338→- `AI_ENGINE_ALLOWLIST_OVERRIDE` existe **solo para dobles del motor en la
+   339→  suite de pruebas y prototipos locales** (`DEBUG=true`): nunca usarla como
+   340→  mecanismo de despliegue.
+   341→- Los permisos del `.env` (lectura 600, dueño root) son la capa preventiva
+   342→  complementaria: ver `docs/DEPLOYMENT.md` §4.5 y el warning del
+   343→  `docker/entrypoint.sh` cuando en prod el archivo tiene permisos laxos.
+   344→
+   345→## 12. OpenAPI y verificación de contrato (frontend↔backend)
+   346→
+   347→```bash
+   348→python manage.py spectacular --validate               # gate CI (SINTAXIS del schema)
+   349→python manage.py spectacular --file openapi.yaml      # regenerar (commit al repo)
+   350→python manage.py spectacular --format openapi-json --file openapi.json
+   351→npx @redocly/cli lint openapi.yaml                    # opcional
+   352→```
+   353→
+   354→`openapi.yaml` (OAS **3.1.0**, seguridad `jwtAuth`) está versionado en el repo
+   355→como fuente de verdad del contrato compartido con el frontend.
+   356→
+   357→### 12.1 Contrato frontend↔backend: openapi.yaml es la fuente de verdad
+   358→
+   359→`--validate` comprueba sintaxis, no comportamiento. El hueco de "contrato
+   360→divergente" se cierra con tres verificaciones que el CI ejecuta en cada
+   361→push/PR y en el nightly (job `schemathesis`):
+   362→
+   363→```
+   364→serializers/views/urls ──(spectacular)──► openapi.yaml (fuente de verdad)
+   365→                                             │
+   366→        ┌────────────────────────────────────┼─────────────────────────────┐
+   367→        ▼                                    ▼                             ▼
+   368→test_openapi_is_up_to_date          schemathesis (API real)       openapi-typescript
+   369→(pytest: regenerado == committed;   (fuzzing 5xx/4xx/headers/     → src/shared/types/
+   370→ el meta-test falla si alguien       schema/auth; --stateful=links  generated.ts (diff
+   371→ edita el contrato sin regenerar)    encadena flujos con recursos   vs committed)
+   372→                                     reales; exclusión login/batch)
+   373→```
+   374→
+   375→**Flujo al cambiar un endpoint** (CI bloquea el merge si un paso falta):
+   376→
+   377→1. Cambia `serializers.py`/`views.py`/`urls.py` → regenera el schema:
+   378→   `python manage.py spectacular --settings config.settings.test --file openapi.yaml`
+   379→   (el meta-test `test_openapi_is_up_to_date` lo exige).
+   380→2. Regenera los tipos TS del frontend:
+   381→   `sh backend/scripts/check_ts_contract.sh --update` (diff CI: exit 1 con
+   382→   "contrato desincronizado; regenera y commitea" si difiere del committed).
+   383→3. Corre el contract testing local (reproducible, sin docker):
+   384→   `sh backend/scripts/run_schemathesis.sh` — levanta un servidor efímero con
+   385→   `DEBUG=false`, migra + `seed_demo`, obtiene un JWT de un usuario seed y
+   386→   fuzzing la API real contra `openapi.yaml` (schemathesis `--checks all`,
+   387→   `--stateful=links`, exclusión de `/auth/login` y `/batch`; JUnit en
+   388→   `reports/`, exit 1 ante 5xx o violación de schema).
+   389→
+   390→Qué verificó schemathesis al cerrar este hallazgo (bugs reales corregidos a
+   391→partir de sus fallos): el schema documentaba propiedades snake_case mientras la
+   392→API responde camelCase (hook `postprocess_camel_case_properties`), el envelope
+   393→de error global no estaba plasmado (`ContractAutoSchema`: 400/401/403/404/429 →
+   394→componente `ApiError`; 409 por endpoint), `POST /draft` devolvía 201 sin
+   395→documentarlo, el `message` de los 401 de refresh era un objeto en vez de
+   396→string, los 404 del resolver de URLs salían en HTML (handlers JSON en
+   397→`config/urls.py`) y el segundo re-entrenamiento tras un despliegue abortado
+   398→provocaba un 500 por colisión de semver.
+   399→
+   400→## 13. Comandos de gestión
+   401→
+   402→| Comando | Uso |
+   403→|---|---|
+   404→| `seed_demo` | Datos demo completos (idempotente; `--force` recrea) |
+   405→| `verify_audit_chain` | Verifica la auditoría (exit 0 OK; exit 1 cadena rota; exit 2 triggers append-only ausentes; útil para cron) |
+   406→| `rotate_pii_key` | Rotación segura de la clave PII (`--new-key` b64 32B, `--dry-run`, `--batch-size`): re-cifra todas las columnas cifradas por batches atómicos, keyring multi-versión; NO toca el `.env` (procedimiento en DEPLOYMENT §4.4) |
+   407→
+   408→## 14. TODO(backend) documentados
+   409→
+   410→- `apps/ai_engine/stub.py`: placeholder determinista del fine-tuning (el equipo ML lo reemplaza).
+   411→- `apps/trademarks`: registro de referencia sin endpoints (contrato del frontend no lo exige).
+   412→- PDF: si WeasyPrint no está instalado en el host, `GET /exams/{id}/draft/pdf` responde 501 con
+   413→  mensaje claro (en Docker sí está incluido).
+   414→
+   415→## 15. Criterios de aceptación
+   416→
+   417→- [x] `pytest` verde sobre **PostgreSQL 16 real** por defecto (202 tests = 199 + 2 de colisión de semver del retrain + 1 meta-test de sincronización openapi, incluidos los 5 `postgres_only`) y carril SQLite rápido explícito (`OCPI_TEST_SQLITE=1`); cobertura ≥80% en apps críticas.
+   418→- [x] Verificación de contrato (§12.1): `schemathesis run` verde (48 passed: 0 5xx, 0 códigos/contenidos no documentados, 0 auth ignorada) contra la API real con `--stateful=links`; meta-test `test_openapi_is_up_to_date` verde; `check_ts_contract.sh` verde con `src/shared/types/generated.ts` committeado; CI job `schemathesis` (PostgreSQL 16 + Redis 7 reales) en cada push/PR y nightly.
+   419→- [x] Allowlist anti-RCE para `AI_ENGINE_CLASS` (§11.1): ruta fuera de `AI_ENGINE_ALLOWLIST` → `ImproperlyConfigured` SIN importar (5 tests, incluido el override ignorado en prod-like); fail-fast verificado en `config.settings.prod` (os.system no arranca; stub sí).
+   420→- [x] Hallazgo 4 cerrado: informe docs/APPS_AUDIT_DB_COMPAT.md (0 features PG no portables), guardas de portabilidad ejecutables, CI con service container PostgreSQL 16 (job autoritativo) + carril SQLite.
+   421→- [x] Hallazgo 5 cerrado: rotación de clave PII verificada (6 tests obligatorios + legacy/backfill/descubrimiento; `rotate_pii_key --dry-run` y `--new-key` verdes en ambos carriles; procedimiento operativo en DEPLOYMENT §4.4; evento `PII_KEY_ROTATED` en auditoría).
+   422→- [x] Triggers append-only creados en migración reversible; UPDATE/DELETE sobre audit devuelven `DatabaseError` en PG real (verificado con pgserver).
+   423→- [x] `verify_audit_chain` retorna exit 2 si faltan triggers (test sobre PG real).
+   424→- [x] `GET /api/v1/dashboard/summary` responde 200 con el shape exacto y 401 anónimo (verificado en vivo).
+   425→- [x] `dashboard_performance_200k`: primera llamada <2 s (920 ms), cache <100 ms (1.4 ms).
+   426→- [x] `spectacular --validate` sin errores/advertencias (OAS 3.1.0).
+   427→- [x] Reglas de negocio 1-10 cubiertas por tests.
+   428→- [x] Sin `print`, sin secretos en código, sin `any`-equivalente (type hints + mypy config).
+   429→- [x] `docker compose up` levanta db/redis/web/worker/beat con healthcheck.
+   430→- [x] Frontend con `NEXT_PUBLIC_USE_MOCKS=false` opera el flujo completo sin cambios de componentes.
+   431→- [x] Motor de IA desacoplado: cambiar `AI_ENGINE_CLASS` basta para el modelo real.
+   432→

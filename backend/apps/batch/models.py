@@ -11,6 +11,10 @@ from django.db import models
 from apps.common.models import TimeStampedModel, UUIDModel
 
 ALLOWED_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg"}
+# Techo duro del contrato: 10 archivos por lote (ListField.max_length del
+# serializer). El límite EFECTIVO lo gobierna BATCH_MAX_FILES (settings,
+# hallazgo P2.4) vía `assert_batch_limits`: solo puede ENDURECER este techo,
+# nunca superarlo (subirlo exige revisar el contrato del frontend).
 MAX_FILES = 10
 
 
@@ -20,6 +24,11 @@ class BatchState(models.TextChoices):
     PENDING = "PENDING", "En cola"
     PROCESSING = "PROCESSING", "Procesando"
     COMPLETED = "COMPLETED", "Completado"
+    # Hallazgo P2.4: éxitos y fallos mezclados (incluye timeout del lote, donde
+    # los archivos no procesados quedan FAILED con detalle BATCH_TIMEOUT).
+    # Aditivo para el frontend: BatchStatusSerializer declara `status` como
+    # CharField, así que el schema OpenAPI y los tipos TS no cambian.
+    PARTIAL = "PARTIAL", "Parcial"
     FAILED = "FAILED", "Fallido"
 
 

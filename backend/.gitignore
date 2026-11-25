@@ -17,6 +17,7 @@ staticfiles/
 htmlcov/
 .mypy_cache/
 .ruff_cache/
+reports/
 
 # IDE
 .idea/

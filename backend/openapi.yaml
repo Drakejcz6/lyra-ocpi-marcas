@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: OCPI - API de Examen Sustantivo de Marcas
-  version: 1.2.0
+  version: 1.0.0
   description: API REST del sistema híbrido de IA para el examen sustantivo de marcas
     de la Oficina Cubana de la Propiedad Industrial (OCPI).
 paths:
@@ -33,6 +33,38 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedAuditEventList'
           description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Solicitud inválida: el cuerpo o los parámetros de consulta
+            no superan la validación.'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Recurso inexistente (incluye página de paginación fuera de
+            rango).
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
   /api/v1/admin/model-versions:
     get:
       operationId: admin_model_versions_list
@@ -50,6 +82,36 @@ paths:
                 items:
                   $ref: '#/components/schemas/ModelVersion'
           description: ''
+          links:
+            Model_version_rollback:
+              operationId: admin_model_versions_rollback_create
+              parameters:
+                version_id: $response.body#/0/id
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Solicitud inválida: el cuerpo o los parámetros de consulta
+            no superan la validación.'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
   /api/v1/admin/model-versions/{version_id}/rollback:
     post:
       operationId: admin_model_versions_rollback_create
@@ -87,6 +149,82 @@ paths:
               schema:
                 $ref: '#/components/schemas/ModelVersion'
           description: ''
+        '409':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Conflictos de negocio: ALREADY_ACTIVE (la versión ya está
+            activa), F1_DEGRADATION (la guardia de F1 aborta el despliegue) o ROLLBACK_IN_PROGRESS
+            (otro rollback en curso).'
+        '400':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Solicitud inválida: el cuerpo o los parámetros de consulta
+            no superan la validación.'
+        '401':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '404':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Recurso inexistente (incluye página de paginación fuera de
+            rango).
+        '429':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
   /api/v1/admin/monitoring:
     get:
       operationId: admin_monitoring_retrieve
@@ -102,6 +240,24 @@ paths:
               schema:
                 $ref: '#/components/schemas/MonitoringMetrics'
           description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
   /api/v1/admin/retrain:
     post:
       operationId: admin_retrain_create
@@ -144,6 +300,68 @@ paths:
               schema:
                 $ref: '#/components/schemas/JobIdResponse'
           description: ''
+        '409':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: '409 RETRAIN_IN_PROGRESS: ya existe un re-entrenamiento en
+            curso (candado global SETNX + restricción parcial en BD).'
+        '400':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Solicitud inválida: el cuerpo o los parámetros de consulta
+            no superan la validación.'
+        '401':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '429':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
   /api/v1/auth/login:
     post:
       operationId: auth_login_create
@@ -171,6 +389,19 @@ paths:
           description: ''
         '401':
           description: Credenciales inválidas.
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Solicitud inválida: el cuerpo o los parámetros de consulta
+            no superan la validación.'
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
   /api/v1/auth/logout:
     post:
       operationId: auth_logout_create
@@ -194,6 +425,31 @@ paths:
       responses:
         '204':
           description: Sesión cerrada.
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Solicitud inválida: el cuerpo o los parámetros de consulta
+            no superan la validación.'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
   /api/v1/auth/refresh:
     post:
       operationId: auth_refresh_create
@@ -222,6 +478,32 @@ paths:
               schema:
                 $ref: '#/components/schemas/TokenRefresh'
           description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Solicitud inválida: el cuerpo o los parámetros de consulta
+            no superan la validación.'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Recurso inexistente (incluye página de paginación fuera de
+            rango).
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
   /api/v1/batch:
     get:
       operationId: batch_list
@@ -239,6 +521,24 @@ paths:
                 items:
                   $ref: '#/components/schemas/BatchStatus'
           description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
     post:
       operationId: batch_upload
       description: Delega en BatchUploadView (POST crea el lote).
@@ -270,6 +570,69 @@ paths:
               schema:
                 $ref: '#/components/schemas/JobIdResponse'
           description: ''
+        '400':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: '400 INVALID_FILE_TYPE: magic bytes fuera de la lista blanca
+            o incoherentes con el MIME/extensión declarado; 400 VALIDATION: tamaño
+            sobre UPLOAD_MAX_MB o lote fuera de rango.'
+        '409':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: '409 IDEMPOTENCY_CONFLICT: la misma Idempotency-Key fue usada
+            con un conjunto de archivos distinto (o por otro usuario).'
+        '401':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '429':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
   /api/v1/batch/{batch_id}:
     get:
       operationId: batch_retrieve
@@ -292,6 +655,31 @@ paths:
               schema:
                 $ref: '#/components/schemas/BatchStatus'
           description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Recurso inexistente (incluye página de paginación fuera de
+            rango).
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
   /api/v1/dashboard/summary:
     get:
       operationId: dashboard_summary_retrieve
@@ -311,6 +699,24 @@ paths:
               schema:
                 $ref: '#/components/schemas/DashboardSummaryEnvelope'
           description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
   /api/v1/exams:
     get:
       operationId: exams_list
@@ -389,6 +795,91 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedExamSummaryList'
           description: ''
+          links:
+            Exam_exams_retrieve:
+              operationId: exams_retrieve
+              parameters:
+                exam_id: $response.body#/results/0/id
+            Exam_exams_analysis_create:
+              operationId: exams_analysis_create
+              parameters:
+                exam_id: $response.body#/results/0/id
+            Exam_exams_decision_create:
+              operationId: exams_decision_create
+              parameters:
+                exam_id: $response.body#/results/0/id
+            Exam_exams_feedback_create:
+              operationId: exams_feedback_create
+              parameters:
+                exam_id: $response.body#/results/0/id
+            Exam_exams_feedback_count_retrieve:
+              operationId: exams_feedback_count_retrieve
+              parameters:
+                exam_id: $response.body#/results/0/id
+            Exam_exams_draft_create:
+              operationId: exams_draft_create
+              parameters:
+                exam_id: $response.body#/results/0/id
+            Exam_exams_draft_partial_update:
+              operationId: exams_draft_partial_update
+              parameters:
+                exam_id: $response.body#/results/0/id
+            Exam_exams_draft_pdf_retrieve:
+              operationId: exams_draft_pdf_retrieve
+              parameters:
+                exam_id: $response.body#/results/0/id
+            Exam_exams_audit_list:
+              operationId: exams_audit_list
+              parameters:
+                exam_id: $response.body#/results/0/id
+            Exam_exams_interferences_list:
+              operationId: exams_interferences_list
+              parameters:
+                exam_id: $response.body#/results/0/id
+            Exam_exams_niza_validation_retrieve:
+              operationId: exams_niza_validation_retrieve
+              parameters:
+                exam_id: $response.body#/results/0/id
+            Exam_exams_distinctiveness_retrieve:
+              operationId: exams_distinctiveness_retrieve
+              parameters:
+                exam_id: $response.body#/results/0/id
+            Exam_exams_documents_power_retrieve:
+              operationId: exams_documents_power_retrieve
+              parameters:
+                exam_id: $response.body#/results/0/id
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Solicitud inválida: el cuerpo o los parámetros de consulta
+            no superan la validación.'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Recurso inexistente (incluye página de paginación fuera de
+            rango).
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
   /api/v1/exams/{exam_id}:
     get:
       operationId: exams_retrieve
@@ -412,6 +903,38 @@ paths:
               schema:
                 $ref: '#/components/schemas/ExamDetail'
           description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Solicitud inválida: el cuerpo o los parámetros de consulta
+            no superan la validación.'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Recurso inexistente (incluye página de paginación fuera de
+            rango).
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
   /api/v1/exams/{exam_id}/analysis:
     post:
       operationId: exams_analysis_create
@@ -453,6 +976,86 @@ paths:
               schema:
                 $ref: '#/components/schemas/JobIdResponse'
           description: ''
+          links:
+            Job_poll:
+              operationId: jobs_retrieve
+              parameters:
+                job_id: $response.body#/jobId
+        '409':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: '409 ANALYSIS_IN_PROGRESS: ya existe un análisis en curso para
+            el examen (candado lógico en Redis); espere a que el job termine.'
+        '400':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Solicitud inválida: el cuerpo o los parámetros de consulta
+            no superan la validación.'
+        '401':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '404':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Recurso inexistente (incluye página de paginación fuera de
+            rango).
+        '429':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
   /api/v1/exams/{exam_id}/audit:
     get:
       operationId: exams_audit_list
@@ -477,6 +1080,38 @@ paths:
                 items:
                   $ref: '#/components/schemas/AuditEvent'
           description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Solicitud inválida: el cuerpo o los parámetros de consulta
+            no superan la validación.'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Recurso inexistente (incluye página de paginación fuera de
+            rango).
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
   /api/v1/exams/{exam_id}/decision:
     post:
       operationId: exams_decision_create
@@ -532,6 +1167,82 @@ paths:
               schema:
                 $ref: '#/components/schemas/Ok'
           description: ''
+        '409':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Conflictos de negocio: ANALYSIS_INCOMPLETE (el análisis no
+            está completo), DECISION_ALREADY_TAKEN (ya existe decisión para el examen)
+            o IDEMPOTENCY_CONFLICT (misma Idempotency-Key con cuerpo distinto).'
+        '400':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Solicitud inválida: el cuerpo o los parámetros de consulta
+            no superan la validación.'
+        '401':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '404':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Recurso inexistente (incluye página de paginación fuera de
+            rango).
+        '429':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
   /api/v1/exams/{exam_id}/distinctiveness:
     get:
       operationId: exams_distinctiveness_retrieve
@@ -554,6 +1265,31 @@ paths:
               schema:
                 $ref: '#/components/schemas/Distinctiveness'
           description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Recurso inexistente (incluye página de paginación fuera de
+            rango).
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
   /api/v1/exams/{exam_id}/documents/power:
     get:
       operationId: exams_documents_power_retrieve
@@ -576,6 +1312,31 @@ paths:
               schema:
                 $ref: '#/components/schemas/PowerValidation'
           description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Recurso inexistente (incluye página de paginación fuera de
+            rango).
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
   /api/v1/exams/{exam_id}/draft:
     post:
       operationId: exams_draft_create
@@ -596,12 +1357,44 @@ paths:
       security:
       - jwtAuth: []
       responses:
-        '200':
+        '201':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/DraftDictamen'
           description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Solicitud inválida: el cuerpo o los parámetros de consulta
+            no superan la validación.'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Recurso inexistente (incluye página de paginación fuera de
+            rango).
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
     patch:
       operationId: exams_draft_partial_update
       description: |-
@@ -638,6 +1431,38 @@ paths:
               schema:
                 $ref: '#/components/schemas/DraftDictamen'
           description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Solicitud inválida: el cuerpo o los parámetros de consulta
+            no superan la validación.'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Recurso inexistente (incluye página de paginación fuera de
+            rango).
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
   /api/v1/exams/{exam_id}/draft/pdf:
     get:
       operationId: exams_draft_pdf_retrieve
@@ -661,6 +1486,31 @@ paths:
                 type: string
                 format: binary
           description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Recurso inexistente (incluye página de paginación fuera de
+            rango).
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
   /api/v1/exams/{exam_id}/feedback:
     post:
       operationId: exams_feedback_create
@@ -715,6 +1565,81 @@ paths:
               schema:
                 $ref: '#/components/schemas/Ok'
           description: ''
+        '409':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: '409 IDEMPOTENCY_CONFLICT: la misma Idempotency-Key fue usada
+            con un cuerpo distinto (o por otro usuario).'
+        '400':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Solicitud inválida: el cuerpo o los parámetros de consulta
+            no superan la validación.'
+        '401':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '404':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Recurso inexistente (incluye página de paginación fuera de
+            rango).
+        '429':
+          headers:
+            X-Idempotent-Replay:
+              schema:
+                type: string
+              description: Valor 'true' cuando la respuesta es una repetición cacheada
+                de un reintento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
   /api/v1/exams/{exam_id}/feedback/count:
     get:
       operationId: exams_feedback_count_retrieve
@@ -737,6 +1662,31 @@ paths:
               schema:
                 $ref: '#/components/schemas/PendingFeedbackCount'
           description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Recurso inexistente (incluye página de paginación fuera de
+            rango).
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
   /api/v1/exams/{exam_id}/interferences:
     get:
       operationId: exams_interferences_list
@@ -766,6 +1716,38 @@ paths:
                 items:
                   $ref: '#/components/schemas/Interference'
           description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Solicitud inválida: el cuerpo o los parámetros de consulta
+            no superan la validación.'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Recurso inexistente (incluye página de paginación fuera de
+            rango).
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
   /api/v1/exams/{exam_id}/niza-validation:
     get:
       operationId: exams_niza_validation_retrieve
@@ -788,6 +1770,31 @@ paths:
               schema:
                 $ref: '#/components/schemas/NizaValidation'
           description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Recurso inexistente (incluye página de paginación fuera de
+            rango).
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
   /api/v1/glossary/niza:
     get:
       operationId: glossary_niza_list
@@ -805,14 +1812,42 @@ paths:
                 items:
                   $ref: '#/components/schemas/NizaGlossaryItem'
           description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Solicitud inválida: el cuerpo o los parámetros de consulta
+            no superan la validación.'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
   /api/v1/health:
     get:
       operationId: health_retrieve
-      description: GET /api/v1/health - healthcheck para Docker/monitorización.
+      description: |-
+        GET /api/v1/health - healthcheck shallow para Docker/monitorización.
+
+        Sin auth y SIEMPRE 200 si el proceso responde: es la sonda de liveness
+        (no verifica dependencias; las profundas son /health/db, /health/redis,
+        /health/celery y /health/full).
       tags:
       - health
-      security:
-      - {}
       responses:
         '200':
           content:
@@ -820,11 +1855,171 @@ paths:
               schema:
                 $ref: '#/components/schemas/Health'
           description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
+  /api/v1/health/celery:
+    get:
+      operationId: health_celery_retrieve
+      description: GET /api/v1/health/celery - `inspect().ping()` de workers (200/503).
+      tags:
+      - health
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthComponent'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthComponent'
+          description: Componente caído o inalcanzable.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
+  /api/v1/health/db:
+    get:
+      operationId: health_db_retrieve
+      description: GET /api/v1/health/db - `SELECT 1` contra PostgreSQL (200/503).
+      tags:
+      - health
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthComponent'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthComponent'
+          description: Componente caído o inalcanzable.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
+  /api/v1/health/full:
+    get:
+      operationId: health_full_retrieve
+      description: |-
+        GET /api/v1/health/full - agrega db + redis + celery (hallazgo P2.10).
+
+        200 SOLO si los tres componentes responden; 503 con el detalle por
+        componente para diagnóstico sin entrar al contenedor. Restringido a ADMIN
+        autenticado o a la red interna de monitoreo (header
+        `X-Internal-Health-Token`, inyectado por nginx): el detalle de
+        infraestructura no se expone a la red de usuarios.
+      tags:
+      - health
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthFull'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthFull'
+          description: Al menos un componente caído (ver campo `components`).
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
+  /api/v1/health/redis:
+    get:
+      operationId: health_redis_retrieve
+      description: GET /api/v1/health/redis - `PING` contra Redis (200/503).
+      tags:
+      - health
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthComponent'
+          description: ''
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthComponent'
+          description: Componente caído o inalcanzable.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
   /api/v1/jobs/{job_id}:
     get:
       operationId: jobs_retrieve
-      description: GET /api/v1/jobs/{jobId} - estado del job (polling cada 2s del
-        frontend).
+      description: |-
+        GET /api/v1/jobs/{jobId} - estado del job (polling cada 2s del frontend).
+
+        Público por diseño (healthcheck análogo): el jobId es un UUID v4 no
+        adivinable que actúa como capability token; auth=[] lo plasma en el
+        schema para que schemathesis no lo marque como "auth declarada no
+        aplicada" (ignored_auth).
+
+        Throttling con scope propio `jobs` (hallazgo P2.1): el polling del
+        frontend es ~30 req/min por examen en curso; sin scope dedicado agotaría
+        la cuota global `user` (200/h) y el frontend dejaría de ver el progreso.
       parameters:
       - in: path
         name: job_id
@@ -833,9 +2028,6 @@ paths:
         required: true
       tags:
       - jobs
-      security:
-      - jwtAuth: []
-      - {}
       responses:
         '200':
           content:
@@ -843,6 +2035,32 @@ paths:
               schema:
                 $ref: '#/components/schemas/JobStatus'
           description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Solicitud inválida: el cuerpo o los parámetros de consulta
+            no superan la validación.'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Recurso inexistente (incluye página de paginación fuera de
+            rango).
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
   /api/v1/me:
     get:
       operationId: me_retrieve
@@ -858,6 +2076,24 @@ paths:
               schema:
                 $ref: '#/components/schemas/User'
           description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
   /api/v1/users:
     get:
       operationId: users_list
@@ -886,6 +2122,38 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedUserList'
           description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Solicitud inválida: el cuerpo o los parámetros de consulta
+            no superan la validación.'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Recurso inexistente (incluye página de paginación fuera de
+            rango).
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
     post:
       operationId: users_create
       description: Crea y responde con el contrato User (id, createdAt, etc.).
@@ -912,6 +2180,55 @@ paths:
               schema:
                 $ref: '#/components/schemas/UserWrite'
           description: ''
+          links:
+            User_users_retrieve:
+              operationId: users_retrieve
+              parameters:
+                id: $response.body#/id
+            User_users_update:
+              operationId: users_update
+              parameters:
+                id: $response.body#/id
+            User_users_partial_update:
+              operationId: users_partial_update
+              parameters:
+                id: $response.body#/id
+            User_users_destroy:
+              operationId: users_destroy
+              parameters:
+                id: $response.body#/id
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Solicitud inválida: el cuerpo o los parámetros de consulta
+            no superan la validación.'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Recurso inexistente (incluye página de paginación fuera de
+            rango).
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
   /api/v1/users/{id}:
     get:
       operationId: users_retrieve
@@ -935,6 +2252,38 @@ paths:
               schema:
                 $ref: '#/components/schemas/User'
           description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Solicitud inválida: el cuerpo o los parámetros de consulta
+            no superan la validación.'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Recurso inexistente (incluye página de paginación fuera de
+            rango).
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
     put:
       operationId: users_update
       description: Actualiza y responde con el contrato User.
@@ -969,6 +2318,38 @@ paths:
               schema:
                 $ref: '#/components/schemas/UserWrite'
           description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Solicitud inválida: el cuerpo o los parámetros de consulta
+            no superan la validación.'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Recurso inexistente (incluye página de paginación fuera de
+            rango).
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
     patch:
       operationId: users_partial_update
       description: CRUD /api/v1/users (solo ADMIN). DELETE = desactivación segura.
@@ -1002,6 +2383,38 @@ paths:
               schema:
                 $ref: '#/components/schemas/UserWrite'
           description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Solicitud inválida: el cuerpo o los parámetros de consulta
+            no superan la validación.'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Recurso inexistente (incluye página de paginación fuera de
+            rango).
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
     delete:
       operationId: users_destroy
       description: CRUD /api/v1/users (solo ADMIN). DELETE = desactivación segura.
@@ -1020,6 +2433,38 @@ paths:
       responses:
         '204':
           description: No response body
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Solicitud inválida: el cuerpo o los parámetros de consulta
+            no superan la validación.'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'No autenticado: token ausente, inválido o expirado.'
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: 'Prohibido: el rol del usuario no permite la operación.'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Recurso inexistente (incluye página de paginación fuera de
+            rango).
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Límite de peticiones excedido (throttling).
 components:
   schemas:
     AcceptancePoint:
@@ -1034,6 +2479,30 @@ components:
       required:
       - month
       - rate
+    ApiError:
+      type: object
+      description: |-
+        Envelope de error del contrato ({code, message, details?}).
+
+        Fuente de verdad: `apps/common/exceptions.api_exception_handler`; los
+        `code` coinciden con `ApiErrorCode` del frontend Next.js.
+      properties:
+        code:
+          type: string
+          description: 'Código estable del error: UNAUTHORIZED | FORBIDDEN | NOT_FOUND
+            | VALIDATION | CONFLICT | INVALID_FILE_TYPE | SERVER (coincide con ApiErrorCode
+            del frontend).'
+        message:
+          type: string
+          description: Mensaje legible para el usuario (español).
+        details:
+          type: object
+          additionalProperties: {}
+          description: 'Detalle opcional: errores de campo (VALIDATION) o {''reason'':
+            ...} (CONFLICT).'
+      required:
+      - code
+      - message
     Applicant:
       type: object
       description: Contrato `Applicant` (PII descifrada al vuelo por el campo cifrado).
@@ -1180,40 +2649,40 @@ components:
         usan claves literales ("week"/"count" y "class"/"count") sin guiones bajos,
         por lo que atraviesan el renderer intactas.
       properties:
-        total_pending:
+        totalPending:
           type: integer
           minimum: 0
-        total_in_analysis:
+        totalInAnalysis:
           type: integer
           minimum: 0
-        total_low_confidence:
+        totalLowConfidence:
           type: integer
           minimum: 0
-        avg_resolution_time_seconds:
+        avgResolutionTimeSeconds:
           type: number
           format: double
           minimum: 0.0
-        weekly_series:
+        weeklySeries:
           type: array
           items:
             $ref: '#/components/schemas/DashboardWeeklyPoint'
           readOnly: true
-        by_niza_class:
+        byNizaClass:
           type: array
           items:
             $ref: '#/components/schemas/DashboardNizaClassPoint'
           readOnly: true
-        last_updated:
+        lastUpdated:
           type: string
           readOnly: true
       required:
-      - avg_resolution_time_seconds
-      - by_niza_class
-      - last_updated
-      - total_in_analysis
-      - total_low_confidence
-      - total_pending
-      - weekly_series
+      - avgResolutionTimeSeconds
+      - byNizaClass
+      - lastUpdated
+      - totalInAnalysis
+      - totalLowConfidence
+      - totalPending
+      - weeklySeries
     DashboardSummaryEnvelope:
       type: object
       description: 'Sobre de respuesta del dashboard: {data: DashboardSummary}.'
@@ -1255,10 +2724,7 @@ components:
         justification:
           type: string
           default: ''
-        corrected_data:
-          oneOf:
-          - {}
-          - type: 'null'
+        correctedData: {}
       required:
       - decision
     DictamenRecommendationEnum:
@@ -1551,12 +3017,12 @@ components:
         justification:
           type: string
           default: ''
-        ai_output: {}
-        human_decision: {}
+        aiOutput: {}
+        humanDecision: {}
       required:
-      - ai_output
+      - aiOutput
       - decision
-      - human_decision
+      - humanDecision
     Health:
       type: object
       description: Respuesta del healthcheck público.
@@ -1574,6 +3040,64 @@ components:
       - status
       - time
       - version
+    HealthComponent:
+      type: object
+      description: Componente evaluado por los health checks profundos (hallazgo P2.10).
+      properties:
+        name:
+          type: string
+          description: 'Componente: database | redis | celery.'
+        status:
+          allOf:
+          - $ref: '#/components/schemas/HealthStatusEnum'
+          description: |-
+            ok: el componente responde; down: caído o sin configurar.
+
+            * `ok` - Operativo
+            * `down` - Caído o sin configurar
+        latencyMs:
+          type:
+          - number
+          - 'null'
+          format: double
+          description: 'Latencia de la sonda en ms (None si no se midió: componente
+            caído).'
+        detail:
+          type: string
+          description: 'Detalle operativo: motivo del fallo o información del componente.'
+      required:
+      - name
+      - status
+    HealthFull:
+      type: object
+      description: 'Respuesta de GET /health/full: agregado db + redis + celery (P2.10).'
+      properties:
+        status:
+          $ref: '#/components/schemas/HealthStatusEnum'
+        app:
+          type: string
+        version:
+          type: string
+        time:
+          type: string
+        components:
+          type: array
+          items:
+            $ref: '#/components/schemas/HealthComponent'
+      required:
+      - app
+      - components
+      - status
+      - time
+      - version
+    HealthStatusEnum:
+      enum:
+      - ok
+      - down
+      type: string
+      description: |-
+        * `ok` - Operativo
+        * `down` - Caído o sin configurar
     Interference:
       type: object
       description: 'Forma exacta de `Interference`: claves camelCase explícitas.'
@@ -1626,15 +3150,15 @@ components:
       type: object
       description: Respuesta de endpoints que devuelven un jobId (análisis, retrain).
       properties:
-        job_id:
+        jobId:
           type: string
       required:
-      - job_id
+      - jobId
     JobStatus:
       type: object
       description: Contrato JobStatus del frontend (GET /api/v1/jobs/{jobId}).
       properties:
-        job_id:
+        jobId:
           type: string
         status:
           $ref: '#/components/schemas/JobStatusStatusEnum'
@@ -1646,16 +3170,13 @@ components:
           type:
           - string
           - 'null'
-        result:
-          oneOf:
-          - {}
-          - type: 'null'
+        result: {}
         error:
           type:
           - string
           - 'null'
       required:
-      - job_id
+      - jobId
       - progress
       - status
     JobStatusStatusEnum:
@@ -1986,7 +3507,7 @@ components:
       properties:
         conclusion:
           type: string
-        legal_basis:
+        legalBasis:
           type: array
           items:
             type: string
@@ -2012,11 +3533,11 @@ components:
             dígitos y @/./+/-/_ '
           pattern: ^[\w.@+-]+$
           maxLength: 150
-        first_name:
+        firstName:
           type: string
           minLength: 1
           maxLength: 150
-        last_name:
+        lastName:
           type: string
           minLength: 1
           maxLength: 150
@@ -2033,17 +3554,17 @@ components:
         password:
           type: string
           writeOnly: true
-        is_active:
+        isActive:
           type: boolean
           default: true
     PendingFeedbackCount:
       type: object
       description: Respuesta de GET /exams/{id}/feedback/count.
       properties:
-        pending_feedback_count:
+        pendingFeedbackCount:
           type: integer
       required:
-      - pending_feedback_count
+      - pendingFeedbackCount
     PowerFields:
       type: object
       description: Forma exacta de `PowerValidationFields` (dict del JSONField `fields`).
@@ -2271,10 +3792,10 @@ components:
             dígitos y @/./+/-/_ '
           pattern: ^[\w.@+-]+$
           maxLength: 150
-        first_name:
+        firstName:
           type: string
           maxLength: 150
-        last_name:
+        lastName:
           type: string
           maxLength: 150
         email:
@@ -2286,13 +3807,13 @@ components:
           allOf:
           - $ref: '#/components/schemas/RoleEnum'
           title: Rol
-        is_active:
+        isActive:
           type: boolean
           default: true
       required:
       - email
-      - first_name
-      - last_name
+      - firstName
+      - lastName
       - username
     UserWriteRequest:
       type: object
@@ -2311,11 +3832,11 @@ components:
             dígitos y @/./+/-/_ '
           pattern: ^[\w.@+-]+$
           maxLength: 150
-        first_name:
+        firstName:
           type: string
           minLength: 1
           maxLength: 150
-        last_name:
+        lastName:
           type: string
           minLength: 1
           maxLength: 150
@@ -2332,13 +3853,13 @@ components:
         password:
           type: string
           writeOnly: true
-        is_active:
+        isActive:
           type: boolean
           default: true
       required:
       - email
-      - first_name
-      - last_name
+      - firstName
+      - lastName
       - username
   securitySchemes:
     jwtAuth:

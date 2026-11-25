@@ -1,4 +1,5 @@
-"""Servicios de admin_ops: creación de jobs de re-entrenamiento y métricas de monitoreo.
+"""Servicios de admin_ops: creación de jobs de re-entrenamiento, métricas de
+monitoreo y alertas operativas (hallazgo P2.6).
 
 `build_monitoring_metrics` construye el contrato `MonitoringMetrics` del
 frontend (claves snake_case: el renderer las cameliza automáticamente). Los
@@ -11,9 +12,13 @@ adquirido en la creación del job y liberado por la tarea Celery al terminar,
 más una restricción parcial UNIQUE sobre status=RUNNING a nivel de BD.
 """
 
+import json
 import logging
+import urllib.request
 from datetime import date, datetime, time
 
+from django.conf import settings
+from django.core.mail import send_mail
 from django.db import transaction
 from django.db.models.functions import TruncMonth
 from django.utils import timezone
@@ -38,6 +43,14 @@ _LOW_CONFIDENCE_THRESHOLD = 70
 _ACCEPTANCE_THRESHOLD = 70
 _LOW_CONFIDENCE_RATE_THRESHOLD = 30
 _INTERFERENCES_THRESHOLD = 3
+
+# ---------------------------------------------------------------- alertas --
+# Identificadores estables para el monitoreo (hallazgo P2.6): el log
+# estructurado emite UNA línea JSON por alerta (consumible por Loki) y los
+# fallos de canal se marcan con event=ALERT_SEND_FAILED (ver DEPLOYMENT §5.2).
+MODEL_DEPLOY_ABORTED_EVENT = "MODEL_DEPLOY_ABORTED"
+ALERT_SEND_FAILED_EVENT = "ALERT_SEND_FAILED"
+WEBHOOK_TIMEOUT_SECONDS = 5
 
 
 def create_retrain_job(trigger: str, reason: str = "") -> tuple[RetrainJob, str]:
@@ -207,3 +220,118 @@ def build_monitoring_metrics() -> dict:
         "drift": drift,
         "generated_at": timezone.now().isoformat(),
     }
+
+
+def notify_retrain_aborted(
+    *,
+    retrain_job_id: str,
+    new_f1: float | None = None,
+    threshold: float | None = None,
+) -> bool:
+    """Alerta operativa de despliegue abortado (hallazgo P2.6), IDEMPOTENTE.
+
+    Canales (todos best-effort: un fallo de canal se registra como WARNING
+    ALERT_SEND_FAILED y NO revierte el estado ni revienta la tarea):
+
+    1. Log estructurado: UNA línea JSON WARNING con event=MODEL_DEPLOY_ABORTED
+       (Loki/ELK).
+    2. Email a ADMIN_ALERT_EMAIL (si está configurado; SMTP en prod, console
+       en dev).
+    3. POST JSON a ADMIN_ALERT_WEBHOOK (si está configurado; timeout 5 s;
+       Slack/Teams pueden requerir el adaptador {"text": ...} del cuerpo).
+
+    Idempotencia: el envío se RECLAMA con un UPDATE condicional atómico
+    (status=ABORTED AND alert_sent_at IS NULL); solo un ejecutor gana el
+    reclamo, así que un reintento del task o una doble llamada nunca duplican
+    la alerta. Devuelve True si ESTA llamada reclamó y ejecutó el envío;
+    False si el job no está ABORTED o la alerta ya se envió.
+    """
+    claimed = RetrainJob.objects.filter(
+        pk=retrain_job_id,
+        status=RetrainStatus.ABORTED,
+        alert_sent_at__isnull=True,
+    ).update(alert_sent_at=timezone.now())
+    if claimed == 0:
+        logger.info(
+            "Alerta %s omitida para %s (no ABORTED o ya enviada).",
+            MODEL_DEPLOY_ABORTED_EVENT,
+            retrain_job_id,
+        )
+        return False
+
+    payload: dict[str, object] = {
+        "event": MODEL_DEPLOY_ABORTED_EVENT,
+        "retrain_job_id": str(retrain_job_id),
+        "reason": "F1_GUARD_FAILED",
+        "new_f1": new_f1,
+        "threshold": threshold,
+    }
+    # Canal 1: log estructurado (una línea JSON por alerta).
+    logger.warning(json.dumps(payload, ensure_ascii=False, default=str))
+
+    job = RetrainJob.objects.get(pk=retrain_job_id)
+    channels: list[str] = []
+    if settings.ADMIN_ALERT_EMAIL:
+        if _send_aborted_email(job=job, payload=payload):
+            channels.append("email")
+    if settings.ADMIN_ALERT_WEBHOOK:
+        if _send_aborted_webhook(payload=payload):
+            channels.append("webhook")
+    if not channels:
+        logger.warning(
+            "%s emitido sin canales configurados (ADMIN_ALERT_EMAIL/ADMIN_ALERT_WEBHOOK).",
+            MODEL_DEPLOY_ABORTED_EVENT,
+        )
+    return True
+
+
+def _send_aborted_email(*, job: RetrainJob, payload: dict[str, object]) -> bool:
+    """Canal email: send_mail al operador; fallo SMTP no se propaga."""
+    subject = f"[OCPI] Despliegue de modelo abortado (RetrainJob {str(job.pk)[:8]})"
+    body = (
+        "Se abortó el despliegue del modelo reentrenado por la guardia de F1.\n"
+        f"Job: {job.pk}\n"
+        f"Motivo: {job.error_message}\n"
+        f"F1 nuevo: {payload['new_f1']} (umbral: {payload['threshold']})\n"
+        f"Instante: {timezone.now().isoformat()}\n"
+        "Acción: revisar Admin -> Re-entrenamiento y los logs con "
+        f"event={MODEL_DEPLOY_ABORTED_EVENT}."
+    )
+    try:
+        send_mail(
+            subject=subject,
+            message=body,
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            recipient_list=[settings.ADMIN_ALERT_EMAIL],
+            fail_silently=False,
+        )
+        return True
+    except Exception:
+        logger.warning(
+            "%s channel=email job=%s", ALERT_SEND_FAILED_EVENT, job.pk, exc_info=True
+        )
+        return False
+
+
+def _send_aborted_webhook(*, payload: dict[str, object]) -> bool:
+    """Canal webhook: POST JSON con timeout corto; fallo de red no se propaga.
+
+    Cuerpo genérico {"event": ...}: para Slack/Teams incoming webhooks puede
+    requerirse el adaptador {"text": "..."} — ver DEPLOYMENT §5.2.
+    """
+    request = urllib.request.Request(
+        settings.ADMIN_ALERT_WEBHOOK,
+        data=json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=WEBHOOK_TIMEOUT_SECONDS) as response:
+            status = int(getattr(response, "status", 0))
+        if not 200 <= status < 300:
+            logger.warning("%s channel=webhook http=%s", ALERT_SEND_FAILED_EVENT, status)
+            return False
+        return True
+    except Exception:
+        logger.warning("%s channel=webhook", ALERT_SEND_FAILED_EVENT, exc_info=True)
+        return False

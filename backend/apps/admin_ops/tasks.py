@@ -12,11 +12,12 @@ import random
 import re
 import uuid
 
-from celery import shared_task
+from celery import Task, shared_task
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from apps.admin_ops.models import RetrainJob, RetrainStatus
+from apps.admin_ops.services import notify_retrain_aborted
 from apps.audit.services import AuditAction, record_audit_event
 from apps.common.jobs import update_job
 from apps.common.locks import release_lock
@@ -37,6 +38,24 @@ def _next_version_string(current: str) -> str:
     return f"v{major}.{minor}.{patch + 1}"
 
 
+def _next_free_version_string(active_version: str | None) -> str:
+    """Primer semver libre incrementando el patch (evita choque con SHADOW).
+
+    Si un despliegue previo fue abortado por la guardia de F1, la versión
+    propuesta queda SHADOW y la activa NO avanza: el siguiente re-entrenamiento
+    recalcularía el MISMO semver y chocaría con la restricción UNIQUE de
+    `model_registry_modelversion.version` (500 detectado por schemathesis en
+    el contract testing con workers concurrentes). Incrementa el patch hasta
+    el primer valor libre; el candado global `retrain` serializa los
+    re-entrenamientos, así que la ventana de carrera residual es nula y el
+    IntegrityError de la restricción queda como backstop.
+    """
+    version = _next_version_string(active_version) if active_version else "v1.0.0"
+    while ModelVersion.objects.filter(version=version).exists():
+        version = _next_version_string(version)
+    return version
+
+
 @shared_task(
     bind=True,
     autoretry_for=(Exception,),
@@ -45,7 +64,7 @@ def _next_version_string(current: str) -> str:
     acks_late=True,
     name="apps.admin_ops.tasks.retrain_model",
 )
-def retrain_model(self, retrain_id: str, trigger: str, lock_token: str | None = None) -> str:
+def retrain_model(self: Task, retrain_id: str, trigger: str, lock_token: str | None = None) -> str:
     """Entrena (simulado) una nueva versión y la activa si no degrada el F1.
 
     Idempotente: si el job ya está RUNNING o SUCCESS, no re-ejecuta nada.
@@ -116,7 +135,7 @@ def _run_retrain(job: RetrainJob, retrain_id: str, trigger: str) -> None:
     }
 
     update_job(str(job.pk), status="RUNNING", progress=40, stage="Entrenando (simulado)")
-    version = _next_version_string(active.version) if active else "v1.0.0"
+    version = _next_free_version_string(active.version if active else None)
     model_version = ModelVersion.objects.create(
         version=version,
         trained_by=None,  # el job no guarda usuario: entrenamiento del sistema
@@ -156,6 +175,16 @@ def _run_retrain(job: RetrainJob, retrain_id: str, trigger: str) -> None:
             progress=100,
             stage="Despliegue abortado",
             error=f"F1 degradado {round(new_f1, 4)} < umbral {round(base_f1 * 0.95, 4)}",
+        )
+        # Hallazgo P2.6: alerta operativa del despliegue abortado (log JSON
+        # WARNING event=MODEL_DEPLOY_ABORTED + email + webhook). Se envía
+        # DESPUÉS de persistir el AuditEvent (primero evidencia, luego
+        # notificación) y es idempotente vía RetrainJob.alert_sent_at: un
+        # reintento del task nunca duplica la alerta.
+        notify_retrain_aborted(
+            retrain_job_id=str(job.pk),
+            new_f1=round(new_f1, 4),
+            threshold=round(base_f1 * 0.95, 4),
         )
         return
 

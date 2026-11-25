@@ -3,16 +3,16 @@
 import os
 
 from django.shortcuts import get_object_or_404
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import generics
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.batch import tasks
-from apps.batch.models import ALLOWED_EXTENSIONS, MAX_FILES, BatchJob
-from apps.batch.serializers import BatchStatusSerializer
-from apps.batch.services import create_batch
+from apps.batch.models import ALLOWED_EXTENSIONS, BatchJob
+from apps.batch.serializers import BatchStatusSerializer, BatchUploadSerializer
+from apps.batch.services import assert_batch_limits, create_batch
 from apps.common.exceptions import ApiError
 from apps.common.idempotency import (
     idempotency_header_parameter,
@@ -20,7 +20,9 @@ from apps.common.idempotency import (
     replay_header_parameter,
 )
 from apps.common.permissions import IsExaminerOrAbove
+from apps.common.schema import ApiErrorSerializer
 from apps.common.serializers import JobIdResponseSerializer
+from apps.common.throttling import MethodScopedRateThrottle
 
 
 class BatchUploadView(APIView):
@@ -28,21 +30,54 @@ class BatchUploadView(APIView):
 
     Idempotente: exige Idempotency-Key; el mismo lote reenviado por reintento
     devuelve el mismo batchId (replay) sin duplicar archivos ni BatchJob.
+
+    Throttling (hallazgo P2.1): scope `batch` (5/h) con
+    MethodScopedRateThrottle porque BatchCollectionView comparte la ruta con
+    GET (histórico) y ese GET de lectura no debe consumir la cuota de subida.
     """
 
     permission_classes = [IsAuthenticated, IsExaminerOrAbove]
+    throttle_classes = [MethodScopedRateThrottle]
+    throttle_scope = "batch"
 
     @extend_schema(
         request=None,
-        responses={201: JobIdResponseSerializer},
+        responses={
+            201: JobIdResponseSerializer,
+            400: OpenApiResponse(
+                response=ApiErrorSerializer,
+                description=(
+                    "400 INVALID_FILE_TYPE: el contenido del archivo no corresponde a "
+                    "un formato permitido (PDF/PNG/JPG) o difiere del MIME/extensión "
+                    "declarado (validación de magic bytes, hallazgo P2.3). "
+                    "400 VALIDATION: tamaño sobre UPLOAD_MAX_MB/BATCH_MAX_FILE_MB, "
+                    "lote fuera de rango (details.reason=BATCH_TOO_MANY_FILES) o "
+                    "tamaño total sobre BATCH_MAX_TOTAL_MB "
+                    "(details.reason=BATCH_TOTAL_TOO_LARGE, hallazgo P2.4)."
+                ),
+            ),
+            409: OpenApiResponse(
+                response=ApiErrorSerializer,
+                description=(
+                    "409 IDEMPOTENCY_CONFLICT: la misma Idempotency-Key fue usada "
+                    "con un conjunto de archivos distinto (o por otro usuario)."
+                ),
+            ),
+        },
         parameters=[idempotency_header_parameter(required=True), replay_header_parameter()],
     )
     @idempotent(scope="batch", required=True)
     def post(self, request, *args, **kwargs) -> Response:
-        """Valida cantidad y formatos, crea el lote y encola su procesamiento."""
+        """Valida formato/magic bytes y cantidad, crea el lote y lo encola."""
         uploaded = request.FILES.getlist("files")
         if uploaded:
-            names: list[str] = [uploaded_file.name for uploaded_file in uploaded]
+            # Vía multipart: archivos reales -> BatchUploadSerializer valida
+            # magic bytes (libmagic), coherencia extensión/MIME y tamaño
+            # (hallazgo P2.3); ApiError 400 INVALID_FILE_TYPE si difieren.
+            upload_serializer = BatchUploadSerializer(data={"files": uploaded})
+            upload_serializer.is_valid(raise_exception=True)
+            files: list = upload_serializer.validated_data["files"]
+            names: list[str] = [uploaded_file.name or "" for uploaded_file in files]
         else:
             raw = request.data.get("files", [])
             names = list(raw) if isinstance(raw, (list, tuple)) else []
@@ -58,12 +93,10 @@ class BatchUploadView(APIView):
                     status_code=400,
                 )
 
-        if not 1 <= len(names) <= MAX_FILES:
-            raise ApiError(
-                code="VALIDATION",
-                message=f"El lote admite un máximo de {MAX_FILES} archivos.",
-                status_code=400,
-            )
+        # Límites de lote (hallazgo P2.4): cantidad (y, en la vía multipart,
+        # tamaño por archivo y total, dentro del serializer). La vía JSON
+        # {files: [names]} del pipeline stub no transporta bytes.
+        assert_batch_limits(file_count=len(names))
 
         job = create_batch(file_names=names, created_by=request.user, request=request)
         tasks.process_batch.delay(str(job.pk))
@@ -100,11 +133,35 @@ class BatchCollectionView(BatchUploadView):
     El contrato usa la MISMA ruta para dos métodos distintos. POST se hereda de
     BatchUploadView para evitar re-dispatch (un DRF Request no puede re-envolverse
     en otra vista); GET delega en BatchListView inicializado con `setup()`.
+
+    El throttle scoped es por método (MethodScopedRateThrottle): solo el POST
+    consume el scope `batch`; el GET de lectura queda sin cuota de subida.
     """
+
+    throttle_scope_map = {"POST": "batch", "GET": ""}
 
     @extend_schema(
         request=None,
-        responses={201: JobIdResponseSerializer},
+        responses={
+            201: JobIdResponseSerializer,
+            400: OpenApiResponse(
+                response=ApiErrorSerializer,
+                description=(
+                    "400 INVALID_FILE_TYPE: magic bytes fuera de la lista blanca o "
+                    "incoherentes con el MIME/extensión declarado; 400 VALIDATION: "
+                    "tamaño sobre UPLOAD_MAX_MB/BATCH_MAX_FILE_MB, lote fuera de "
+                    "rango (details.reason=BATCH_TOO_MANY_FILES) o tamaño total "
+                    "sobre BATCH_MAX_TOTAL_MB (details.reason=BATCH_TOTAL_TOO_LARGE)."
+                ),
+            ),
+            409: OpenApiResponse(
+                response=ApiErrorSerializer,
+                description=(
+                    "409 IDEMPOTENCY_CONFLICT: la misma Idempotency-Key fue usada "
+                    "con un conjunto de archivos distinto (o por otro usuario)."
+                ),
+            ),
+        },
         parameters=[idempotency_header_parameter(required=True), replay_header_parameter()],
         operation_id="batch_upload",
     )

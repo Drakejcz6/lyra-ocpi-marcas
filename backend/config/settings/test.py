@@ -47,12 +47,20 @@ AI_STUB_LATENCY = 0.0
 
 # Contraseñas rápidas y sin throttling en pruebas.
 PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
+
+# TODOS los scopes declarados en base.py deben aparecer aquí: ScopedRateThrottle lanza
+# ImproperlyConfigured si el scope de la vista falta en DEFAULT_THROTTLE_RATES.
+# Los tests específicos de throttling fijan sus límites con override_settings.
 REST_FRAMEWORK = {**REST_FRAMEWORK}  # noqa: F405
 REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"] = {  # noqa: F405
     "anon": "10000/min",
     "user": "10000/min",
     "login": "10000/min",
     "refresh": "10000/min",
+    "batch": "10000/min",
+    "retrain": "10000/min",
+    "rollback": "10000/min",
+    "jobs": "10000/min",
 }
 
 PII_ENCRYPTION_KEY = PII_ENCRYPTION_KEY or (  # noqa: F405

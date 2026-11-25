@@ -95,6 +95,15 @@ TEMPLATES = [
 WSGI_APPLICATION = "config.wsgi.application"
 
 DATABASES = {"default": env.db("DATABASE_URL", default="postgres://ocpi:ocpi@localhost:5432/ocpi")}
+if DATABASES["default"].get("ENGINE") == "django.db.backends.sqlite3":
+    # Carril SQLite (contract testing local con workers concurrentes): WAL +
+    # busy timeout eliminan el artefacto `database is locked`
+    # (OperationalError -> 500) del modo journal por defecto. La suite
+    # autoritativa corre sobre PostgreSQL real (hallazgo 4) y no lo necesita;
+    # el carril SQLite de tests (test.py, :memory:) redefinen DATABASES.
+    DATABASES["default"].setdefault("OPTIONS", {}).update(
+        {"init_command": "PRAGMA journal_mode=WAL;", "timeout": 20}
+    )
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 AUTH_USER_MODEL = "accounts.User"
@@ -129,8 +138,38 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 MEDIA_URL = "/media/"
 MEDIA_ROOT = env("MEDIA_ROOT", default=str(BASE_DIR / "media"))
 FILE_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024  # 10 MB por archivo
-# Máximo 10 archivos por lote (regla de negocio del procesamiento por lotes).
-DATA_UPLOAD_MAX_NUMBER_FILES = 10
+# Máximo de negocio por archivo subido (validación de magic bytes + tamaño,
+# apps/common/validators.py, hallazgo P2.3): FileField/BatchUploadSerializer
+# lo aplican antes de persistir. FILE_UPLOAD_MAX_MEMORY_SIZE es el umbral de
+# streaming de Django (mismo valor por defecto), no una validación de negocio.
+UPLOAD_MAX_MB = env.int("UPLOAD_MAX_MB", default=10)
+
+# Límites de operación de lotes (hallazgo P2.4): se validan en la frontera
+# (BatchUploadSerializer + BatchUploadView vía `assert_batch_limits`,
+# apps/batch/services.py) y se re-aplican en el worker como presupuesto de
+# tiempo (soft/hard time limit de `process_batch`). BATCH_MAX_FILES solo puede
+# ENDURECER el techo duro del contrato (10 archivos por lote: ListField
+# max_length y MAX_FILES en apps/batch/models.py), nunca superarlo.
+BATCH_MAX_FILES = env.int("BATCH_MAX_FILES", default=10)
+BATCH_MAX_FILE_MB = env.int("BATCH_MAX_FILE_MB", default=10)
+BATCH_MAX_TOTAL_MB = env.int("BATCH_MAX_TOTAL_MB", default=50)
+BATCH_TASK_TIMEOUT_SECONDS = env.int("BATCH_TASK_TIMEOUT_SECONDS", default=600)
+DATA_UPLOAD_MAX_NUMBER_FILES = BATCH_MAX_FILES
+
+# ------------------------------------------------- retención de datos (P2.5) --
+# Ciclo de vida: Feedback ya consumido por el entrenamiento que sale de su
+# ventana se ANONIMIZA (justification -> "[purged]"), NUNCA se borra.
+# AuditEvent es append-only: RETENTION_AUDIT_EVENT_DAYS es None por política
+# (no existe ruta de borrado); si se configura un valor, comandos y tareas lo
+# IGNORAN con advertencia. Los BatchJob terminales fuera de su ventana se
+# eliminan (valor operacional efímero); los Exámenes creados por un lote son
+# registros de negocio y nunca se tocan aquí.
+RETENTION_FEEDBACK_DAYS = env.int("RETENTION_FEEDBACK_DAYS", default=1825)  # 5 años
+RETENTION_BATCH_RESULTS_DAYS = env.int("RETENTION_BATCH_RESULTS_DAYS", default=90)
+_retention_audit_days_raw = env.str("RETENTION_AUDIT_EVENT_DAYS", default="").strip()
+RETENTION_AUDIT_EVENT_DAYS: int | None = (
+    int(_retention_audit_days_raw) if _retention_audit_days_raw else None
+)
 
 # ---------------------------------------------------------------------- DRF --
 REST_FRAMEWORK = {
@@ -149,17 +188,38 @@ REST_FRAMEWORK = {
         "rest_framework.parsers.FormParser",
     ),
     "EXCEPTION_HANDLER": "apps.common.exceptions.api_exception_handler",
-    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    # AutoSchema que plasma el envelope de error global {code, message, details?}
+    # en cada operación (400/401/403/404/429 -> componente ApiError): sin esto el
+    # schema no describe el comportamiento real y schemathesis marcaría cada
+    # respuesta de error como undocumented (ver apps/common/schema.py).
+    "DEFAULT_SCHEMA_CLASS": "apps.common.schema.ContractAutoSchema",
     "DEFAULT_THROTTLE_CLASSES": (
         "rest_framework.throttling.AnonRateThrottle",
         "rest_framework.throttling.UserRateThrottle",
     ),
+    # Scopes de throttling con límites documentados (hallazgo P2.1, tabla con
+    # justificación en README §16.1): los scopes login/refresh/batch/retrain/
+    # rollback/jobs se aplican por vista con ScopedRateThrottle; anon/user son
+    # los globales de DRF. `jobs` existe porque el frontend hace polling de
+    # GET /jobs/{id} cada 2 s (30 req/min legítimas): sin scope propio el
+    # polling agotaría la cuota global `user` (200/h) y rompería el flujo del
+    # frontend ("polling cada 2s", apps/common/views.py JobStatusView).
     "DEFAULT_THROTTLE_RATES": {
-        "anon": "60/min",
-        "user": "1200/min",
-        "login": "10/min",
-        "refresh": "60/min",
+        "login": "5/min",
+        "refresh": "10/min",
+        "anon": "30/min",
+        "user": "200/hour",
+        "batch": "5/hour",
+        "retrain": "2/hour",
+        "rollback": "5/hour",
+        "jobs": "300/min",
     },
+    # Identificación del cliente tras proxy inverso: nginx añade la IP real
+    # como ÚLTIMA entrada de X-Forwarded-For ($proxy_add_x_forwarded_for);
+    # NUM_PROXIES=1 confía solo en esa última entrada (no es spoofable: nginx
+    # la sobrescribe). Si gunicorn se expone DIRECTO sin proxy, fijar 0 (el
+    # XFF del cliente sería spoofable y permitiría rotar identidad de throttle).
+    "NUM_PROXIES": env.int("NUM_PROXIES", default=1),
     "JSON_UNDERSCOREIZE": {"no_underscore_before_number": True},
 }
 
@@ -193,12 +253,25 @@ SPECTACULAR_SETTINGS = {
         "BatchItemStateEnum": "apps.batch.models.BatchItemState",
         "RetrainStatusEnum": "apps.admin_ops.models.RetrainStatus",
         "RetrainTriggerEnum": "apps.admin_ops.models.RetrainTrigger",
+        "HealthStatusEnum": "apps.common.services.HealthStatus",
         "DictamenRecommendationEnum": "apps.dictamen.models.Recommendation",
         "DictamenGeneratedByEnum": "apps.dictamen.models.GeneratedBy",
         "DecisionTypeEnum": "apps.decisions.models.DecisionType",
         "SimilarityTypeEnum": "apps.interference.models.SimilarityType",
         "InterferenceSourceEnum": "apps.interference.models.InterferenceSource",
     },
+    # El contrato del frontend es camelCase (djangorestframework-camel-case):
+    # sin este hook el schema declara propiedades snake_case (job_id) mientras
+    # la API responde camelCase (jobId) — divergencia que schemathesis detecta.
+    # postprocess_contract_links declara la hipermedia de recursos (id del
+    # listado -> operaciones del recurso) para schemathesis --stateful=links.
+    # Orden obligatorio: enums primero (nombra componentes), camelCase después.
+    "POSTPROCESSING_HOOKS": [
+        "drf_spectacular.hooks.postprocess_schema_enums",
+        "apps.common.schema.postprocess_camel_case_properties",
+        "apps.common.schema.postprocess_fix_unconstrained_oneof",
+        "apps.common.schema.postprocess_contract_links",
+    ],
 }
 
 # --------------------------------------------------------------------- CORS --
@@ -237,6 +310,16 @@ CELERY_BEAT_SCHEDULE = {
         "task": "apps.feedback.tasks.check_pending_feedback",
         "schedule": crontab(minute=0),
     },
+    # Retención semanal (hallazgo P2.5), hora local America/Havana: domingo
+    # 03:30 feedback (anonimización) y 03:45 resultados de lotes (borrado).
+    "purge-feedback-retention": {
+        "task": "apps.feedback.tasks.purge_feedback_retention",
+        "schedule": crontab(day_of_week="sunday", hour=3, minute=30),
+    },
+    "purge-batch-results": {
+        "task": "apps.batch.tasks.purge_batch_results",
+        "schedule": crontab(day_of_week="sunday", hour=3, minute=45),
+    },
 }
 
 # --------------------------------------------------------- IA desacoplada ----
@@ -262,6 +345,13 @@ PII_ENCRYPTION_KEY_PREVIOUS = env.str("PII_ENCRYPTION_KEY_PREVIOUS", default="")
 PII_KEY_VERSION_CURRENT = env.int("PII_KEY_VERSION_CURRENT", default=1)
 
 # ------------------------------------------------------------- seguridad -----
+# Token compartido para GET /api/v1/health/full desde la red interna (hallazgo
+# P2.10): nginx lo inyecta al proxy_pass para los scrapers de monitoreo
+# (Prometheus/Zabbix) sin usuario JWT. Vacío => solo ADMIN autenticado.
+# Comparación en tiempo constante (hmac.compare_digest); NO es un secreto de
+# negocio, solo evita enumerar el estado completo desde la red de usuarios.
+HEALTH_INTERNAL_TOKEN = env("HEALTH_INTERNAL_TOKEN", default="")
+
 X_FRAME_OPTIONS = "DENY"
 SECURE_CONTENT_TYPE_NOSNIFF = True
 SECURE_REFERRER_POLICY = "strict-origin-when-cross-origin"
@@ -287,3 +377,8 @@ LOGGING = {
 
 # ------------------------------------------------------------------- alertas --
 ADMIN_ALERT_EMAIL = env("ADMIN_ALERT_EMAIL", default="admin@ocpi.cu")
+# Webhook opcional para alertas operativas (hallazgo P2.6): POST JSON con
+# {"event": "MODEL_DEPLOY_ABORTED", ...}; timeout 5 s; vacío => canal off.
+# Para Slack/Teams el cuerpo puede requerir el adaptador {"text": ...} — ver
+# apps/admin_ops/services._send_aborted_webhook y DEPLOYMENT §5.2.
+ADMIN_ALERT_WEBHOOK = env("ADMIN_ALERT_WEBHOOK", default="")

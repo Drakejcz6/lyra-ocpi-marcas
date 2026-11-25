@@ -7,6 +7,10 @@ on:
   push:
     branches: [main, master]
   pull_request:
+  # Nightly: re-ejecuta la suite completa y el contract testing (schemathesis
+  # contra el servidor real) para detectar roturas ambientales/dependencias.
+  schedule:
+    - cron: "0 3 * * *"
 
 jobs:
   quality:
@@ -34,7 +38,7 @@ jobs:
         run: mypy apps
         continue-on-error: true # TODO: endurecer hasta strict cuando django-stubs estabilice
 
-      - name: pytest + cobertura >= 80% (apps críticas)
+      - name: pytest + cobertura >= 80% (apps críticas; incluye meta-test openapi sync)
         run: >
           python -m pytest -q
           --cov=apps.accounts --cov=apps.exams --cov=apps.decisions
@@ -47,3 +51,70 @@ jobs:
 
       - name: Migraciones consistentes
         run: python manage.py makemigrations --check --settings config.settings.test
+
+  # Verificación de comportamiento del contrato: schemathesis fuzzing de la API
+  # real contra openapi.yaml (spectacular --validate solo valida sintaxis).
+  # El job corre en cada push/PR (subconjunto estricto del filtro por rutas:
+  # openapi.yaml, serializers, views, urls — siempre bajo verificación) y en
+  # el nightly. Falla ante 5xx, códigos/contenidos no documentados, headers
+  # divergentes, auth ignorada o tipos TS desincronizados.
+  schemathesis:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      db:
+        image: postgres:16
+        env:
+          POSTGRES_DB: ocpi
+          POSTGRES_USER: ocpi
+          POSTGRES_PASSWORD: ocpi
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ocpi -d ocpi"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      # El script reusa DATABASE_URL/REDIS_URL cuando están definidas
+      # (PostgreSQL 16 real: misma BD que producción; ver hallazgo 4).
+      DATABASE_URL: postgres://ocpi:ocpi@localhost:5432/ocpi
+      REDIS_URL: redis://localhost:6379/0
+      CELERY_TASK_ALWAYS_EAGER: "true"
+      DEBUG: "false"
+      # Clave de PRUEBA documentada (misma del carril test.py): nunca producción.
+      PII_ENCRYPTION_KEY: AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependencias Python
+        run: uv pip install --system -r requirements-dev.txt
+
+      - name: Tipos TS sincronizados con openapi.yaml
+        run: sh scripts/check_ts_contract.sh
+
+      - name: Contract testing (schemathesis contra el servidor real)
+        run: sh scripts/run_schemathesis.sh
+
+      - name: Subir reporte JUnit (solo en fallo)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: schemathesis-junit
+          path: backend/reports/schemathesis.xml
+          if-no-files-found: ignore

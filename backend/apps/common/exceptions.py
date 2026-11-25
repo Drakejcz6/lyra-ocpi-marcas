@@ -88,7 +88,10 @@ def api_exception_handler(exc: Exception, context: dict) -> Response | None:
             message = "Autenticación requerida."
             code = "UNAUTHORIZED"
         elif isinstance(exc, drf_exceptions.AuthenticationFailed):
-            message = getattr(exc, "detail", "Credenciales inválidas.")
+            # simplejwt levanta AuthenticationFailed con detail como DICT
+            # {'detail': 'Token is invalid', 'code': 'token_not_valid'}: el
+            # contrato exige message STRING (schemathesis detectó el objeto).
+            message = _first_message(getattr(exc, "detail", "")) or "Credenciales inválidas."
             code = "UNAUTHORIZED"
         elif isinstance(exc, drf_exceptions.Throttled):
             message = "Demasiadas solicitudes. Espere unos segundos e intente nuevamente."

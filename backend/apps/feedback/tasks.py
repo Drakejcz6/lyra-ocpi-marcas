@@ -1,10 +1,12 @@
-"""Tasks de feedback: regla 3 (re-entrenamiento automático cada 100 pendientes)."""
+"""Tasks de feedback: regla 3 (AUTO_100) y retención semanal (hallazgo P2.5)."""
 
 import logging
+from dataclasses import asdict
 
 from celery import shared_task
 
 from apps.feedback.models import Feedback
+from apps.feedback.services import purge_old_feedback
 
 logger = logging.getLogger("ocpi.feedback")
 
@@ -63,3 +65,16 @@ def check_pending_feedback() -> None:
 
         # Nadie consumirá el job: liberar el candado para no bloquear 2 h.
         release_lock("retrain", lock_token)
+
+
+@shared_task(name="apps.feedback.tasks.purge_feedback_retention")
+def purge_feedback_retention() -> dict[str, object]:
+    """Beat semanal (domingo 03:30): ejecuta la retención de feedback REAL.
+
+    Equivalente a `manage.py purge_old_feedback --no-dry-run`: anonimiza el
+    feedback usado en entrenamiento que salió de la ventana
+    RETENTION_FEEDBACK_DAYS. Nunca borra AuditEvent (append-only).
+    """
+    report = purge_old_feedback(dry_run=False)
+    logger.info("Retención de feedback: %s", asdict(report))
+    return asdict(report)
