@@ -158,6 +158,79 @@ consultas por claves. Implicaciones operativas:
   defecto dejara de correr sobre PostgreSQL (regresión silenciosa del
   entorno de pruebas).
 
+### 4.4 Rotación de la clave PII (AES-256-GCM, hallazgo 5)
+
+La PII (Applicant.tax_id, Representative.document_id) se cifra con AES-256-GCM
+y un **keyring multi-versión** (envelope encryption simplificada,
+`apps/common/crypto.py`): cada valor se almacena como
+`vN:<nonce||ciphertext||tag>`, donde `vN` identifica la generación de la clave.
+Variables: `PII_ENCRYPTION_KEY_CURRENT` (vigente), `PII_ENCRYPTION_KEY_PREVIOUS`
+(generación N-1, solo mientras existan datos sin re-cifrar) y
+`PII_KEY_VERSION_CURRENT` (N entero).
+
+**Procedimiento paso a paso (ventana de mantenimiento):**
+
+1. **Ventana**: agendar parada de `web`/`worker`/`beat` (los servicios en
+   ejecución usan el keyring anterior; durante la rotación los datos pasan a
+   la nueva generación y no deben leerse con claves desactualizadas).
+2. **Backup previo** (obligatorio):
+   `pg_dump -Fc -U ocpi -d ocpi > backup-pre-rotacion-$(date +%F).dump`
+3. **Dry-run** (valida la clave y cuenta filas por generación, sin escribir):
+
+```bash
+NEW_KEY=$(python -c "import os,base64; print(base64.urlsafe_b64encode(os.urandom(32)).decode())")
+python manage.py rotate_pii_key --new-key "$NEW_KEY" --dry-run
+```
+
+4. **Ejecución real** (re-cifra TODAS las columnas cifradas por batches
+   atómicos de 500; un fallo revierte el batch y aborta con exit 1; es
+   re-ejecutable):
+
+```bash
+python manage.py rotate_pii_key --new-key "$NEW_KEY" --batch-size 500
+```
+
+   El comando imprime el resumen (filas por tabla, tiempo, versión nueva) y
+   registra el evento de auditoría `PII_KEY_ROTATED`.
+5. **Verificación** (los valores ya están en `v(N+1):` y descifran):
+
+```bash
+python manage.py shell -c "
+from apps.exams.models import Applicant, Representative
+a = list(Applicant.objects.values_list('tax_id', flat=True)[:10])
+r = list(Representative.objects.values_list('document_id', flat=True)[:10])
+print('descifrados OK:', sum(1 for v in a + r if v and not v.startswith('v')), '/', len(a + r))
+"
+```
+
+6. **Actualizar `.env`** (PASO MANUAL — el comando no toca archivos):
+
+```env
+PII_ENCRYPTION_KEY_CURRENT=<clave nueva>
+PII_ENCRYPTION_KEY_PREVIOUS=<clave anterior (la que era CURRENT)>
+PII_KEY_VERSION_CURRENT=<N+1>
+```
+
+7. **Reiniciar servicios** (`docker compose up -d --force-recreate web worker
+   beat` o el equivalente de la intranet) y verificar `GET /api/v1/health`.
+8. **Retirar PREVIOUS tras 30 días** (período de convivencia para backups y
+   procesos diferidos): eliminar la variable `PII_ENCRYPTION_KEY_PREVIOUS` del
+   `.env` y reiniciar. La verificación de integridad del paso 5 debe repetirse
+   ANTES de retirarla (si existieran datos vN-1, el descifrado fallará con
+   `PIIKeyVersionError` explícito — nunca silencioso).
+
+**Notas operativas:**
+- El descifrado de PII exige el rol con UPDATE sobre `exams_applicant` /
+  `exams_representative` (la restricción de §4.2 aplica SOLO a
+  `audit_auditevent`; no entra en conflicto).
+- La rotación NO rompe el contrato del frontend: el formato interno del campo
+  cambia, la API sigue devolviendo el valor descifrado.
+- Nueva rotación futura: repetir el procedimiento (v(N+1) -> v(N+2)); solo se
+  soporta una generación previa simultánea — todos los datos deben estar en la
+  generación vigente antes de volver a rotar (el dry-run del paso 3 lo
+  verifica con el inventario por generación).
+- `rotate_pii_key --dry-run` es seguro en producción (solo lecturas).
+
 ## 5. Monitoreo
 
 - Healthcheck Docker: `GET /api/v1/health` (ya configurado en el compose/Dockerfile).

@@ -59,4 +59,11 @@ PII_ENCRYPTION_KEY = PII_ENCRYPTION_KEY or (  # noqa: F405
     "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="  # 32 bytes (bytes(range(32)))
 )
 
+# Hallazgo 5 — keyring multi-versión: en pruebas el keyring lo fijan los tests
+# (fixture `v1_keyring` / override_settings); estos defaults dejan el estado
+# "v1 con la clave histórica" para la suite general.
+PII_ENCRYPTION_KEY_CURRENT = ""  # noqa: F405  (vacío => crypto usa PII_ENCRYPTION_KEY)
+PII_ENCRYPTION_KEY_PREVIOUS = ""  # noqa: F405
+PII_KEY_VERSION_CURRENT = 1  # noqa: F405
+
 MEDIA_ROOT = BASE_DIR / "media_test"  # noqa: F405

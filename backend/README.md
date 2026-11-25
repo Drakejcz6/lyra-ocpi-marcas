@@ -88,7 +88,8 @@ python manage.py runserver    # http://localhost:8000/api/v1/health
 | `CORS_ALLOWED_ORIGINS` | Orígenes del frontend Next.js |
 | `AI_ENGINE_CLASS` | Clase que implementa `AIEngine` (default: stub) |
 | `AI_STUB_LATENCY` | Latencia simulada del stub (segundos) |
-| `PII_ENCRYPTION_KEY` | Clave AES-256 (32 bytes b64) para PII en reposo. `python -c "import os,base64; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"` |
+| `PII_ENCRYPTION_KEY` | Clave AES-256 (32 bytes b64) para PII en reposo (generación v1 / compatibilidad). `python -c "import os,base64; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"` |
+| `PII_ENCRYPTION_KEY_CURRENT` / `PII_ENCRYPTION_KEY_PREVIOUS` / `PII_KEY_VERSION_CURRENT` | Keyring multi-versión de PII (hallazgo 5): clave vigente, clave anterior (N-1, solo convivencia) y generación vigente N. Procedimiento de rotación: DEPLOYMENT §4.4 |
 | `APP_VERSION` / `ALLOWED_HOSTS` / `ADMIN_ALERT_EMAIL` | Metadatos y alertas |
 
 > Nota: si `DATABASE_URL` ya existe en el shell (p. ej. sandbox con Prisma),
@@ -110,7 +111,7 @@ TLS 1.3 se termina en el edge (nginx/traefik); Django refuerza HSTS/cookies/SSL 
 ## 5. Tests y calidad
 
 ```bash
-python -m pytest -q                                   # suite completa sobre PostgreSQL 16 REAL (pgserver embebido; 185 tests)
+python -m pytest -q                                   # suite completa sobre PostgreSQL 16 REAL (pgserver embebido; 194 tests)
 python -m pytest -q -m "not slow"                      # sin el test de rendimiento 200k
 OCPI_TEST_SQLITE=1 python -m pytest -q                 # carril SQLite rápido (5 postgres_only se saltan; guardas de portabilidad activas)
 TEST_DATABASE_URL=postgres://ocpi:ocpi@localhost:5432/ocpi python -m pytest -q   # PostgreSQL externa (docker compose up -d db)
@@ -333,6 +334,7 @@ como fuente de verdad del contrato compartido con el frontend.
 |---|---|
 | `seed_demo` | Datos demo completos (idempotente; `--force` recrea) |
 | `verify_audit_chain` | Verifica la auditoría (exit 0 OK; exit 1 cadena rota; exit 2 triggers append-only ausentes; útil para cron) |
+| `rotate_pii_key` | Rotación segura de la clave PII (`--new-key` b64 32B, `--dry-run`, `--batch-size`): re-cifra todas las columnas cifradas por batches atómicos, keyring multi-versión; NO toca el `.env` (procedimiento en DEPLOYMENT §4.4) |
 
 ## 14. TODO(backend) documentados
 
@@ -343,8 +345,9 @@ como fuente de verdad del contrato compartido con el frontend.
 
 ## 15. Criterios de aceptación
 
-- [x] `pytest` verde sobre **PostgreSQL 16 real** por defecto (185 tests: 179 + 6 guardas de portabilidad, incluidos los 5 `postgres_only`) y carril SQLite rápido explícito (`OCPI_TEST_SQLITE=1`: 179 passed + 6 skips justificados); cobertura ≥80% en apps críticas.
+- [x] `pytest` verde sobre **PostgreSQL 16 real** por defecto (194 tests = 179 + 6 guardas de portabilidad + 9 de rotación de PII, incluidos los 5 `postgres_only`) y carril SQLite rápido explícito (`OCPI_TEST_SQLITE=1`: 188 passed + 6 skips justificados); cobertura ≥80% en apps críticas.
 - [x] Hallazgo 4 cerrado: informe docs/APPS_AUDIT_DB_COMPAT.md (0 features PG no portables), guardas de portabilidad ejecutables, CI con service container PostgreSQL 16 (job autoritativo) + carril SQLite.
+- [x] Hallazgo 5 cerrado: rotación de clave PII verificada (6 tests obligatorios + legacy/backfill/descubrimiento; `rotate_pii_key --dry-run` y `--new-key` verdes en ambos carriles; procedimiento operativo en DEPLOYMENT §4.4; evento `PII_KEY_ROTATED` en auditoría).
 - [x] Triggers append-only creados en migración reversible; UPDATE/DELETE sobre audit devuelven `DatabaseError` en PG real (verificado con pgserver).
 - [x] `verify_audit_chain` retorna exit 2 si faltan triggers (test sobre PG real).
 - [x] `GET /api/v1/dashboard/summary` responde 200 con el shape exacto y 401 anónimo (verificado en vivo).

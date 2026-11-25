@@ -31,6 +31,7 @@ class AuditAction:
     USER_UPDATED = "USER_UPDATED"
     USER_DELETED = "USER_DELETED"
     BATCH_UPLOADED = "BATCH_UPLOADED"
+    PII_KEY_ROTATED = "PII_KEY_ROTATED"  # hallazgo 5: rotación de la clave PII (aditivo)
 
 
 def compute_hash(prev_hash: str, data: dict) -> str:

@@ -245,8 +245,15 @@ AI_ENGINE_CLASS = env("AI_ENGINE_CLASS", default="apps.ai_engine.stub.StubAIEngi
 AI_STUB_LATENCY = env.float("AI_STUB_LATENCY", default=0.15)
 
 # ------------------------------------------------- cifrado de PII (AES-256) --
-# Clave urlsafe de 32 bytes para AESGCM (ver apps/common/fields.py).
+# Clave urlsafe de 32 bytes para AESGCM (ver apps/common/crypto.py).
 PII_ENCRYPTION_KEY = env("PII_ENCRYPTION_KEY", default="")
+
+# Hallazgo 5 — keyring multi-versión para la rotación de la clave PII:
+# si CURRENT está vacía, crypto usa la variable histórica PII_ENCRYPTION_KEY
+# (compatibilidad con despliegues previos a la primera rotación).
+PII_ENCRYPTION_KEY_CURRENT = env.str("PII_ENCRYPTION_KEY_CURRENT", default="")
+PII_ENCRYPTION_KEY_PREVIOUS = env.str("PII_ENCRYPTION_KEY_PREVIOUS", default="")
+PII_KEY_VERSION_CURRENT = env.int("PII_KEY_VERSION_CURRENT", default=1)
 
 # ------------------------------------------------------------- seguridad -----
 X_FRAME_OPTIONS = "DENY"

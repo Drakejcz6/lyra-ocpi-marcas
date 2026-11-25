@@ -3,6 +3,65 @@
 Formato: [Hallazgo/épica] — fecha (ISO-8601). Convención de versiones: el
 contrato se versiona en `openapi.yaml` (`info.version`, APP_VERSION).
 
+## [1.5.0] — 2026-11-25 — Rotación segura de la clave PII con keyring multi-versión (hallazgo 5 de revisión senior)
+
+### Añadido
+- `apps/common/crypto.py` (nuevo): cifrado PII AES-256-GCM con **keyring
+  multi-versión** (envelope encryption simplificada). Formato de almacenamiento
+  `vN:<base64url(nonce||ciphertext||tag)>`; `encrypt_pii` SIEMPRE con la clave
+  CURRENT y prefijo vN; `decrypt_pii` elige clave por el prefijo del dato
+  (K == N -> CURRENT, K == N-1 -> PREVIOUS, valores legacy sin prefijo -> v1)
+  y falla EXPLÍCITAMENTE (`PIIKeyVersionError`) ante generaciones ausentes
+  (p. ej. datos v1 sin PREVIOUS configurada) — nunca silencioso. Las claves se
+  leen de settings EN CADA LLAMADA (sin cache): el comando y los tests instalan
+  el keyring en memoria con `override_settings`.
+- `apps/common/management/commands/rotate_pii_key.py` (nuevo): `--new-key`
+  (b64 32 bytes, obligatoria, distinta de CURRENT/PREVIOUS), `--dry-run`
+  (valida clave + inventario por generación, solo lecturas), `--batch-size`
+  (default 500). Re-cifra TODAS las columnas `AESGCMEncryptedField`
+  (descubiertas por introspección: Applicant.tax_id,
+  Representative.document_id) por batches con `transaction.atomic() POR BATCH`
+  y keyset pagination por pk; lectura/escritura por SQL directo parametrizado
+  (los conversores ORM distorsionarían el cifrado: `values_list` aplica
+  `from_db_value` desde Django 2.0 y `update()` aplicaría `get_prep_value` con
+  doble cifrado). Fallo de fila -> batch revertido + exit 1; re-ejecutable.
+  Resumen final + evento de auditoría `PII_KEY_ROTATED` + recordatorio de la
+  acción manual (.env y reinicio). NO modifica `.env`.
+- Migración `apps/common/migrations/0001_pii_v1_prefix_backfill.py`
+  (**idempotente y reversible**, RunPython con SQL parametrizado portable):
+  antepone `v1:` a los valores legacy sin prefijo; el reverse retira SOLO
+  `v1:` (datos vK con K != 1 intactos). Dependencia: exams.0001.
+- Tests `apps/common/tests/test_rotate_pii_key.py` (9): los 6 del hallazgo
+  (`test_rotate_happy_path` 50+50 v1->v2 con texto preservado y auditoría,
+  `test_rotate_dry_run`, `test_rotate_invalid_key` (4 variantes + BD intacta),
+  `test_rotate_mid_failure_rollback` (fallo en fila 30 -> batch revertido),
+  `test_decrypt_old_version_after_rotation`, `test_decrypt_fails_if_previous_missing`)
+  + `test_decrypt_legacy_unprefixed_token`,
+  `test_backfill_migration_prefixes_legacy_rows_idempotent` (forward/idempotente/
+  reverse) y `test_command_discovers_encrypted_columns`. Suite: 185 -> 194.
+- `.env.example` (NUEVO en la raíz del backend; el README lo referenciaba pero
+  no existía): plantilla completa con el trío del keyring documentado.
+
+### Cambiado
+- `apps/common/fields.py`: `AESGCMEncryptedField` delega en `crypto`
+  (mismo comportamiento API); `PIIConfigurationError` re-exportado por
+  compatibilidad; `from_db_value` sigue siendo tolerante a datos corruptos
+  (devuelve crudo + warning: la API nunca se tumba) — la rotación descifra
+  ESTRICTO por su propio camino.
+- `config/settings/base.py` y `test.py`: `PII_ENCRYPTION_KEY_CURRENT` (vacío
+  => fallback a la variable histórica `PII_ENCRYPTION_KEY`), `PII_
+  ENCRYPTION_KEY_PREVIOUS` y `PII_KEY_VERSION_CURRENT` (default 1).
+- `apps/audit/services.py`: acción `PII_KEY_ROTATED` (aditiva al catálogo).
+- `README.md` (§3 tabla de variables, §13 comandos, §15 criterios) y
+  `docs/DEPLOYMENT.md` (§4.4: procedimiento completo de rotación — ventana de
+  mantenimiento, backup pg_dump, dry-run, ejecución, verificación, actualización
+  manual de .env, reinicio de servicios, retirada de PREVIOUS tras 30 días).
+
+### Contrato
+- `openapi.yaml` SIN cambios: el formato del campo es interno; la API sigue
+  devolviendo el valor descifrado. `python manage.py spectacular --validate`
+  sin errores.
+
 ## [1.4.0] — 2026-11-25 — PostgreSQL real como plataforma de pruebas (hallazgo 4 de revisión senior)
 
 ### Añadido
