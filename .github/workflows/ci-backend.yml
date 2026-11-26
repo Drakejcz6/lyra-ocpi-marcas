@@ -32,7 +32,7 @@ jobs:
     name: Lint y tipos (ruff / black / mypy / OpenAPI)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Instala uv
         uses: astral-sh/setup-uv@v5
         with:
@@ -83,7 +83,7 @@ jobs:
       TEST_DATABASE_URL: postgres://ocpi:ocpi@localhost:5432/ocpi
       REDIS_URL: redis://localhost:6379/0
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Instala uv
         uses: astral-sh/setup-uv@v5
         with:
@@ -104,7 +104,7 @@ jobs:
     env:
       OCPI_TEST_SQLITE: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Instala uv
         uses: astral-sh/setup-uv@v5
         with:
@@ -134,7 +134,7 @@ jobs:
     env:
       DATABASE_URL: postgres://ocpi:ocpi@localhost:5432/ocpi
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Instala uv
         uses: astral-sh/setup-uv@v5
         with:
