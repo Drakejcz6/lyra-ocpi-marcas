@@ -1,6 +1,6 @@
 # Plantillas del Capítulo de Evaluación de Resultados (APA 7) + Esqueleto del Capítulo
 
-**Cómo usar:** reemplazar los valores `⟨...⟩` por los resultados reales del script (`resultados/tablas/*.md`). Las cifras que aparecen en gris entre corchetes `[DEMO: ...]` provienen de los **datos ficticios** de `datos_ejemplo.csv` y solo ilustran el formato — **no son resultados reales**.
+**Cómo usar:** reemplazar los valores `⟨...⟩` por los resultados reales del script (`resultados/tablas/*.md`). Las cifras que aparecen en gris entre corchetes `[DEMO: ...]` provienen de los **datos ficticios** de `datos/datos_ejemplo.csv` y solo ilustran el formato — **no son resultados reales**.
 
 **Convención APA 7 (adaptada a tesis):** "Tabla N" en negrita encima, título en cursiva debajo de la etiqueta, nota al pie de la tabla con abreviaturas y fuentes. Las figuras van tras su primera mención en el texto.
 

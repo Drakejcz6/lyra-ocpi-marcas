@@ -1,11 +1,13 @@
 # =============================================================================
-# CI del backend OCPI (hallazgo 4: PostgreSQL 16 es el carril AUTORITATIVO).
+# CI backend OCPI.
 #
-# Decisión (docs/APPS_AUDIT_DB_COMPAT.md): la suite completa corre sobre
-# PostgreSQL 16 real en CADA push (service container); SQLite se mantiene como
-# carril rápido explícito (OCPI_TEST_SQLITE=1) que valida la portabilidad del
-# modelo de datos. No se requiere job nightly: la base de datos de producción
-# ya se valida en cada corrida.
+# Decisiones fijadas en el proyecto (backend/docs/APPS_AUDIT_DB_COMPAT.md):
+# - PostgreSQL 16 real es el carril AUTORITATIVO (service container en cada
+#   corrida): valida triggers append-only, bloqueos pesimistas y restricciones.
+# - SQLite queda como carril rápido explícito de portabilidad (OCPI_TEST_SQLITE=1).
+#
+# Evolución del antiguo ci.yml monolítico: añade triggers por rutas, servicio
+# Redis y verificación de contrato con schemathesis.
 # =============================================================================
 
 name: CI backend OCPI
@@ -13,7 +15,13 @@ name: CI backend OCPI
 on:
   push:
     branches: [main]
+    paths:
+      - 'backend/**'
+      - '.github/workflows/ci-backend.yml'
   pull_request:
+    paths:
+      - 'backend/**'
+      - '.github/workflows/ci-backend.yml'
 
 defaults:
   run:
@@ -35,11 +43,8 @@ jobs:
         run: uv run ruff check .
       - name: Black
         run: uv run black --check .
-      # Deuda preexistente declarada (hallazgo 4): mypy 1.20 + django-stubs 5.x
-      # reporta 205 errores en 43 archivos NO tocados por los hallazgos
-      # (drift del baseline histórico; los archivos tocados por el hallazgo 4
-      # están limpios). El gate pasa a bloqueante en cuanto se liquide esa
-      # deuda en una pasada dedicada; no oculta la métrica (falla visible).
+      # Deuda preexistente declarada (hallazgo 4): baseline mypy con errores
+      # en archivos históricos no tocados. No bloqueante hasta liquidarla.
       - name: mypy (baseline con deuda preexistente; no bloqueante)
         run: uv run mypy .
         continue-on-error: true
@@ -63,10 +68,20 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       # El rol `ocpi` del container es superusuario: pytest-django necesita
       # CREATEDB para crear `test_ocpi` en cada corrida.
       TEST_DATABASE_URL: postgres://ocpi:ocpi@localhost:5432/ocpi
+      REDIS_URL: redis://localhost:6379/0
     steps:
       - uses: actions/checkout@v4
       - name: Instala uv
@@ -98,3 +113,40 @@ jobs:
         run: uv sync --extra dev
       - name: pytest sobre SQLite (postgres_only se salta; guardas de portabilidad activas)
         run: uv run pytest -q -m "not slow"
+
+  backend-contract:
+    name: Contrato API — schemathesis contra la API real
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: ocpi
+          POSTGRES_USER: ocpi
+          POSTGRES_PASSWORD: ocpi
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ocpi -d ocpi"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://ocpi:ocpi@localhost:5432/ocpi
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instala uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Dependencias (incluye dev + schemathesis)
+        run: uv sync --extra dev
+      # run_schemathesis.sh levanta el servidor (DEBUG=false), migra, siembra
+      # usuarios, obtiene JWT y hace fuzzing de la API real contra
+      # openapi.yaml: falla ante 5xx o respuestas no documentadas.
+      # Variables soportadas por el script: MAX_EXAMPLES, WORKERS, JUNIT_PATH.
+      - name: Schemathesis (fuzzing del contrato)
+        run: sh scripts/run_schemathesis.sh
+        env:
+          DATABASE_URL: postgres://ocpi:ocpi@localhost:5432/ocpi
+          MAX_EXAMPLES: "10"

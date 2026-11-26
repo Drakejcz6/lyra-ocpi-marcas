@@ -1,0 +1,54 @@
+# =============================================================================
+# CI frontend OCPI (Next.js 16 + React 19 + TypeScript strict).
+# Pasos alineados con los scripts reales de frontend/package.json:
+#   lint (eslint) · tsc --noEmit · test (vitest run) · test:coverage · build
+# Umbrales de cobertura de dominio definidos en frontend/vitest.config.ts.
+# =============================================================================
+
+name: CI frontend OCPI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'frontend/**'
+      - '.github/workflows/ci-frontend.yml'
+  pull_request:
+    paths:
+      - 'frontend/**'
+      - '.github/workflows/ci-frontend.yml'
+
+defaults:
+  run:
+    working-directory: frontend
+
+jobs:
+  frontend-quality:
+    name: Lint + tipos + tests + build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instala bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Instala dependencias (lockfile congelado)
+        run: bun install --frozen-lockfile
+      - name: ESLint
+        run: bun run lint
+      - name: TypeScript strict (sin emisión)
+        run: bunx tsc --noEmit
+      - name: Vitest (suite completa)
+        run: bun run test
+      - name: Vitest con cobertura de dominio (umbrales ≥ 70%)
+        run: bun run test:coverage
+      - name: Build de producción
+        run: bun run build
+      - name: Sube reporte de cobertura como artefacto
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-coverage
+          path: frontend/coverage/
+          retention-days: 7
+          if-no-files-found: ignore

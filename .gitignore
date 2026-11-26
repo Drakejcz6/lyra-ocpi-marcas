@@ -1,54 +1,90 @@
-# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
+# =============================================================================
+# .gitignore global del monorepo OCPI — Marcas Tesis
+# Decision: ONE global root file (not per-folder) so negation rules and the
+# packaging exclusions stay consistent across backend/ and frontend/.
+# =============================================================================
 
-# dependencies
-node_modules
-/.pnp
-.pnp.*
-.yarn/*
-!.yarn/patches
-!.yarn/plugins
-!.yarn/releases
-!.yarn/versions
-
-# testing
-/coverage
-
-# next.js
-/.next/
-/out/
-
-# production
-/build
-
-# misc
+# --- OS junk -----------------------------------------------------------------
 .DS_Store
+Thumbs.db
+desktop.ini
+
+# --- Editors / IDE -----------------------------------------------------------
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# --- Secrets & env files (NEVER commit) --------------------------------------
+# Keep examples tracked, everything else out.
+.env
+.env.*
+!.env.example
+!.env.*.example
 *.pem
+*.key
+*.p12
 
-# debug
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-.pnpm-debug.log*
+# --- Python / backend ---------------------------------------------------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+db.sqlite3
+db.sqlite3-journal
+*.sqlite3
+*.sqlite
+*.db
+staticfiles/
+media/
+media_test/
+celerybeat-schedule*
+celerybeat.pid
+.schemathesis/
 
-# env files (can opt-in for committing if needed)
-.env*
-
-# vercel
-.vercel
-
-
-# typescript
+# --- Node / frontend ----------------------------------------------------------
+node_modules/
+.next/
+out/
+dist/
+build/
+coverage/
 *.tsbuildinfo
+.turbo/
+.eslintcache
 next-env.d.ts
-local-*
+
+# --- Docker / databases -------------------------------------------------------
+pgdata/
+*.dump
+*.sql.gz
+
+# --- Logs ----------------------------------------------------------------------
+*.log
+logs/
+
+# --- Packaging outputs (scripts/package_project.*) -----------------------------
+dist/*.zip
+dist/*.sha256
+VERSION.txt
+
+# --- Reports (schemathesis / coverage artifacts) --------------------------------
+reports/
+
+# --- Docs builds ----------------------------------------------------------------
+docs/_build/
+
+# --- Sandbox authoring-environment artifacts (not part of the monorepo) ---------
+.zscripts/
+.agent-ctx/
+tool-results/
 .claude
 .z-ai-config
-*.log
-dev.log
-dev.out.log
-test
-prompt
-
-server.log
-# Skills directory
-/skills/

@@ -1,0 +1,22 @@
+# =============================================================================
+# .package-exclude — Exclusiones ADICIONALES para scripts/package_project.{sh,py}
+# Formato: un nombre de archivo o carpeta por línea (coincide por basename en
+# cualquier nivel del árbol). '#' inicia comentario.
+#
+# NOTA: NO incluir aquí "tests" — para eso existe el flag --exclude-tests
+# (en el monorepo real backend/ y frontend/ SÍ deben empaquetar sus tests).
+# Estas entradas excluyen material de entornos de autoría/preview que no
+# forma parte del monorepo final.
+# =============================================================================
+agent-ctx
+tool-results
+download
+examples
+mini-services
+upload
+skills
+.zscripts
+db
+prisma
+Caddyfile
+next-env.d.ts

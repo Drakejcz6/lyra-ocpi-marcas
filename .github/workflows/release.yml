@@ -1,0 +1,71 @@
+# =============================================================================
+# Release: al crear un tag v*, empaqueta el monorepo con
+# scripts/package_project.sh y publica el .zip + SHA-256 como release.
+# =============================================================================
+
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  package-and-release:
+    name: Empaquetar y publicar release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # hash de commit completo para VERSION.txt
+
+      - name: Empaqueta el monorepo (zip + SHA-256 + manifest)
+        run: bash scripts/package_project.sh
+
+      - name: Extrae metadatos del paquete
+        id: meta
+        run: |
+          ZIP_PATH="$(ls dist/OCPI-Marcas-Tesis-*.zip | head -n1)"
+          ZIP_NAME="$(basename "$ZIP_PATH")"
+          SHA="$(cut -d' ' -f1 "${ZIP_PATH}.sha256")"
+          VERSION="$(cat VERSION | tr -d '[:space:]')"
+          {
+            echo "zip=$ZIP_PATH"
+            echo "zip_name=$ZIP_NAME"
+            echo "sha=$SHA"
+            echo "version=$VERSION"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Publica el release de GitHub
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "OCPI Marcas Tesis v${{ steps.meta.outputs.version }}"
+          draft: false
+          prerelease: false
+          files: |
+            ${{ steps.meta.outputs.zip }}
+            ${{ steps.meta.outputs.zip }}.sha256
+          body: |
+            ## Entregable empaquetado del monorepo OCPI · Marcas Tesis
+
+            - **Versión:** v${{ steps.meta.outputs.version }}
+            - **Paquete:** `${{ steps.meta.outputs.zip_name }}`
+            - **SHA-256:** `${{ steps.meta.outputs.sha }}`
+
+            ### Verificar integridad
+            ```bash
+            sha256sum -c ${{ steps.meta.outputs.zip_name }}.sha256
+            ```
+
+            El `.zip` incluye `VERSION.txt` con: versión, fecha ISO-8601,
+            commit git, plataforma y el hash SHA-256 del manifiesto de
+            contenido (verificado por `scripts/package_project.sh`).
+
+            ### Contenido
+            - Backend Django/DRF (18 apps) + frontend Next.js/React
+            - Documentación completa de la tesis (`docs/`)
+            - Benchmark empírico: protocolo + `benchmark_analysis.py`
+            - Scripts de verificación y empaquetado

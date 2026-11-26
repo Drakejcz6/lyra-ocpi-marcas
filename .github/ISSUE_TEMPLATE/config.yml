@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Discusiones del proyecto (GitHub Discussions)
+    url: https://github.com/USUARIO-PLACEHOLDER/ocpi-marcas-tesis/discussions
+    about: Dudas abiertas, ideas y seguimiento del tutor (activar Discussions en el repo).
+  - name: Reporte de vulnerabilidades
+    url: https://github.com/USUARIO-PLACEHOLDER/ocpi-marcas-tesis/security/advisories
+    about: NO uses issues para vulnerabilidades — ver SECURITY.md.
+  - name: Documentación
+    url: https://github.com/USUARIO-PLACEHOLDER/ocpi-marcas-tesis/blob/main/README.md
+    about: Empieza por README.md, INSTALL.md y docs/README.md antes de abrir un issue.

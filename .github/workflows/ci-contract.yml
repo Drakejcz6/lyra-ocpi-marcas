@@ -1,0 +1,82 @@
+# =============================================================================
+# CI de contrato: OpenAPI 3.1 (backend/openapi.yaml) ↔ tipos TypeScript
+# (frontend/src/shared/types/generated.ts) ↔ API real (schemathesis smoke).
+#
+# El script check_ts_contract.sh regenera el cliente openapi-typescript desde
+# openapi.yaml y falla si difiere del committed. FRONTEND_DIR apunta al
+# subproyecto frontend del monorepo.
+# =============================================================================
+
+name: CI contrato API
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'backend/openapi.yaml'
+      - 'backend/openapi.json'
+      - 'backend/apps/**/serializers.py'
+      - 'backend/apps/**/views.py'
+      - 'frontend/src/shared/types/generated.ts'
+      - '.github/workflows/ci-contract.yml'
+  pull_request:
+    paths:
+      - 'backend/openapi.yaml'
+      - 'backend/openapi.json'
+      - 'backend/apps/**/serializers.py'
+      - 'backend/apps/**/views.py'
+      - 'frontend/src/shared/types/generated.ts'
+      - '.github/workflows/ci-contract.yml'
+
+jobs:
+  contract-sync:
+    name: OpenAPI ↔ TypeScript sincronizados
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instala uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Instala bun (para openapi-typescript vía frontend)
+        uses: oven-sh/setup-bun@v2
+      - name: Dependencias backend (incluye dev)
+        run: uv sync --extra dev
+        working-directory: backend
+      - name: Check de contrato (diff determinista)
+        run: FRONTEND_DIR=../frontend sh scripts/check_ts_contract.sh
+        working-directory: backend
+
+  contract-smoke:
+    name: Schemathesis smoke contra la API real
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: ocpi
+          POSTGRES_USER: ocpi
+          POSTGRES_PASSWORD: ocpi
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ocpi -d ocpi"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instala uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Dependencias backend (incluye dev)
+        run: uv sync --extra dev
+        working-directory: backend
+      - name: Schemathesis (muestras reducidas para smoke de contrato)
+        run: sh scripts/run_schemathesis.sh
+        working-directory: backend
+        env:
+          DATABASE_URL: postgres://ocpi:ocpi@localhost:5432/ocpi
+          MAX_EXAMPLES: "5"
+          WORKERS: "2"

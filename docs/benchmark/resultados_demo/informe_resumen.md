@@ -1,6 +1,6 @@
 # Informe resumen del benchmark
 
-- Datos analizados: `datos_ejemplo.csv` (36 mediciones).
+- Datos analizados: `datos/datos_ejemplo.csv` (36 mediciones).
 - Tiempo: t-Student pareada, diferencia media -7.449 min (IC95 [-8.06, -6.84]), p=0.0000 -> rechaza H0 (alfa ajustado).
 - Tasa de error: control 0.2778 vs tratamiento 0.1111 (McNemar p=0.375 -> no rechaza H0 (alfa ajustado)).
 - Kappa Fleiss: control 0.217 / tratamiento 0.832.

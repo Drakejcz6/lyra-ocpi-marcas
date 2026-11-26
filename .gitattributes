@@ -1,0 +1,54 @@
+# Line endings: LF everywhere by default (Linux/macOS/WSL2 friendly).
+* text=auto eol=lf
+
+# Windows-only scripts keep CRLF.
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+*.ps1   text eol=crlf
+
+# Shell scripts and code always LF.
+*.sh    text eol=lf
+*.py    text eol=lf diff=python
+*.ts    text eol=lf
+*.tsx   text eol=lf
+*.js    text eol=lf
+*.mjs   text eol=lf
+*.cjs   text eol=lf
+*.jsx   text eol=lf
+*.css   text eol=lf
+*.scss  text eol=lf
+*.html  text eol=lf
+*.json  text eol=lf
+*.yml   text eol=lf
+*.yaml  text eol=lf
+*.toml  text eol=lf
+*.cfg   text eol=lf
+*.ini   text eol=lf
+*.md    text eol=lf
+*.txt   text eol=lf
+*.csv   text eol=lf
+*.bib   text eol=lf
+Makefile text eol=lf
+
+# Binary assets (never diff or normalize).
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.webp  binary
+*.ico   binary
+*.svg   text eol=lf
+*.pdf   binary
+*.woff  binary
+*.woff2 binary
+*.ttf   binary
+*.eot   binary
+*.zip   binary
+*.docx  binary
+*.xlsx  binary
+*.pptx  binary
+
+# GitHub language stats: docs and generated files are not "code".
+docs/** linguist-documentation
+src/shared/types/generated.ts linguist-generated
+backend/openapi.json linguist-generated

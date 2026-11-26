@@ -1,0 +1,34 @@
+cff-version: 1.2.0
+message: "Si utilizas este software en tus investigaciones, por favor citalo usando estos metadatos."
+title: "Modelo de Inteligencia Artificial con Aprendizaje Activo para Automatizar el Examen de las Marcas en la Oficina Cubana de la Propiedad Industrial (OCPI)"
+authors:
+  - family-names: "Drake Gonzalez"
+    given-names: "Julio Cesar"
+    affiliation: "Universidad Tecnologica de La Habana Jose Antonio Echeverria (CUJAE), Filial de Ciencias Tecnicas Diez de Octubre"
+    # TODO(P1): anadir ORCID real del autor cuando exista.
+    orcid: "https://orcid.org/0000-0000-0000-0000"
+# TODO(P1): completar el tutor como segundo autor o en 'contributors' cuando se
+# confirme el consentimiento para publicarlo.
+contributors:
+  - name: "[Nombre del tutor] - [Tutor principal]"
+    type: "project-member"
+version: "1.10.0"
+# TODO(P0): actualizar date-released en cada release (debe coincidir con el tag).
+date-released: "2026-11-26"
+license: "MIT"
+# DOI placeholder: se asigna al publicar el release en Zenodo (DOI de concepto +
+# DOI por version). Sustituir '10.00000/...' por el DOI real.
+doi: "10.00000/ocpi-marcas-tesis.v1.10.0"
+repository-code: "https://github.com/USUARIO-PLACEHOLDER/ocpi-marcas-tesis"
+abstract: "Sistema de software que asiste el examen sustantivo de marcas de la Oficina Cubana de la Propiedad Industrial mediante un motor hibrido de inteligencia artificial (similaridad visual CNN, fonetica, semantica y clasificacion Niza) con aprendizaje activo y bucle de retroalimentacion humano-en-el-circuito. Incluye backend Django/DRF con contrato OpenAPI 3.1, frontend Next.js/React con arquitectura feature-based, suite de pruebas (backend y frontend), protocolo y scripts de un benchmark empirico con examinadores reales, y la documentacion completa de la tesis."
+keywords:
+  - "propiedad industrial"
+  - "marcas"
+  - "examen sustantivo"
+  - "inteligencia artificial"
+  - "aprendizaje activo"
+  - "human-in-the-loop"
+  - "vision por computadora"
+  - "procesamiento de lenguaje natural"
+  - "OCPI"
+  - "Cuba"

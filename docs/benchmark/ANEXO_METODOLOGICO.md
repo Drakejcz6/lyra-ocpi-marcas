@@ -95,7 +95,7 @@ Con 3 examinadores × 20 expedientes y 1 semana, este es el máximo muestral rea
 ### 1.4 Dictamen de referencia (gold standard)
 
 1. **Dos examinadores senior** (≥ 8 años de experiencia, ajenos al experimento, no coincidentes con los 3 participantes) revisan **independientemente** los 20 expedientes anonimizados y emiten su dictamen en el formulario sellado (favorable / objeción / denegatoria — ajustar a la taxonomía real de OCPI).
-2. Se calcula **κ de Cohen** entre ambos seniors (`benchmark_analysis.py --gold gold_standard.csv`). **Umbral exigido: κ ≥ 0.8** ("casi perfecto", Landis & Koch, 1977). El ejemplo con datos ficticios `gold_ejemplo.csv` produce κ = 1.0.
+2. Se calcula **κ de Cohen** entre ambos seniors (`python3 scripts/benchmark_analysis.py datos/gold_standard.csv --gold`). **Umbral exigido: κ ≥ 0.8** ("casi perfecto", Landis & Koch, 1977). El ejemplo con datos ficticios `gold_ejemplo.csv` produce κ = 1.0.
 3. **Desacuerdos:** cada caso discrepante se somete a un **tercer senior** (adjudicador), cuyo dictamen prevalece; el procedimiento y el número de desacuerdos quedan documentados en el anexo (la tasa de desacuerdo es en sí misma un dato sobre la dificultad del juicio de marca).
 4. Si κ < 0.8 tras la adjudicación: **no iniciar sesiones** hasta revisar el documento de criterios con los seniors (el constructo "dictamen correcto" sería poco fiable) y recalcular. Si la semana lo impide, reportar el umbral incumplido como limitación y usar el consenso de 3.
 5. **Verificación de validez adicional:** agreement entre el consenso senior y el dictamen histórico oficial del expediente (se reporta descriptivamente; el gold standard operativo es el consenso senior fresco, no el histórico, para evitar circularidad con el criterio de los examinadores participantes).
@@ -250,19 +250,21 @@ Python 3.12 con `numpy 2.1`, `pandas 2.2`, `scipy 1.14`, `matplotlib 3.9`, `seab
 Archivos de esta carpeta (`docs/benchmark/`):
 
 ```
-benchmark_analysis.py     # script de análisis (todos los pasos de §3)
-datos_ejemplo.csv         # 36 mediciones ficticias (3 examinadores × 6 expedientes × 2 condiciones)
-sus_ejemplo.csv           # SUS ficticio (3 filas)
-tlx_ejemplo.csv           # NASA-TLX ficticio (6 filas)
-gold_ejemplo.csv          # gold standard ficticio (6 filas, κ=1.0)
+scripts/benchmark_analysis.py   # script de análisis (todos los pasos de §3)
+datos/datos_ejemplo.csv         # 36 mediciones ficticias (3 examinadores × 6 expedientes × 2 condiciones)
+datos/sus_ejemplo.csv           # SUS ficticio (3 filas)
+datos/tlx_ejemplo.csv           # NASA-TLX ficticio (6 filas)
+datos/gold_ejemplo.csv          # gold standard ficticio (6 filas, κ=1.0)
+resultados/                     # salida del análisis real (Día 4)
+resultados_demo/                # evidencia de la corrida validada con datos ficticios
 ```
 
 **Ejecución de prueba (con los datos ficticios):**
 
 ```bash
 cd docs/benchmark
-python3 benchmark_analysis.py datos_ejemplo.csv \
-    --gold gold_ejemplo.csv --sus sus_ejemplo.csv --tlx tlx_ejemplo.csv \
+python3 scripts/benchmark_analysis.py datos/datos_ejemplo.csv \
+    --gold datos/gold_ejemplo.csv --sus datos/sus_ejemplo.csv --tlx datos/tlx_ejemplo.csv \
     --salida resultados_demo
 ```
 
@@ -270,8 +272,8 @@ python3 benchmark_analysis.py datos_ejemplo.csv \
 
 ```bash
 cd docs/benchmark
-python3 benchmark_analysis.py datos_benchmark.csv \
-    --gold gold_standard.csv --sus sus.csv --tlx tlx.csv \
+python3 scripts/benchmark_analysis.py datos/datos_benchmark.csv \
+    --gold datos/gold_standard.csv --sus datos/sus.csv --tlx datos/tlx.csv \
     --salida resultados
 ```
 

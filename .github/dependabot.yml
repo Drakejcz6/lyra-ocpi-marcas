@@ -1,0 +1,38 @@
+version: 2
+updates:
+  # Dependencias Python del backend (requirements*.txt + pyproject/uv).
+  # Nota: uv.lock se actualiza con `uv lock --upgrade`; Dependabot abre los
+  # PRs de las dependencias declaradas.
+  - package-ecosystem: "pip"
+    directory: "/backend"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "backend"
+    groups:
+      dev-dependencies:
+        dependency-type: "development"
+
+  # Dependencias npm del frontend.
+  # Nota: Dependabot aún no lee bun.lock; los PRs tocarán package.json y
+  # habrá que regenerar el lockfile (`bun install`) en cada PR. Alternativa
+  # si se desea gestión completa del lockfile: Renovate (soporta bun.lock).
+  - package-ecosystem: "npm"
+    directory: "/frontend"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "frontend"
+
+  # Mantener las GitHub Actions actualizadas (checkout, setup-uv, CodeQL...).
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    labels:
+      - "dependencies"
+      - "ci"
