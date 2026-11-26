@@ -14,6 +14,7 @@ import pytest
 from django.core.management import call_command
 from django.db import connection
 
+from apps.accounts.models import User
 from apps.audit.models import AuditEvent
 from apps.audit.services import compute_hash, record_audit_event, verify_chain
 
@@ -29,7 +30,7 @@ def _tamper_directly(event_pk: int, **fields: object) -> None:
     AuditEvent.objects.filter(pk=event_pk).update(**fields)
 
 
-def test_record_audit_event_encadena_hash(examiner_user):
+def test_record_audit_event_encadena_hash(examiner_user: User) -> None:
     """Dos eventos consecutivos: el segundo encadena el hash del primero."""
     primero = record_audit_event(
         action="LOGIN",
@@ -48,11 +49,13 @@ def test_record_audit_event_encadena_hash(examiner_user):
     )
     assert segundo.prev_hash == primero.hash_chain
     assert primero.prev_hash == ""
+    actor = segundo.actor
+    assert actor is not None
     esperado = compute_hash(
         primero.hash_chain,
         {
             "action": segundo.action,
-            "actor": segundo.actor.username,
+            "actor": actor.username,
             "payload": segundo.payload,
             "resource_id": segundo.resource_id,
             "resource_type": segundo.resource_type,
@@ -63,14 +66,14 @@ def test_record_audit_event_encadena_hash(examiner_user):
     assert segundo.hash_chain == esperado
 
 
-def test_verify_chain_ok(examiner_user):
+def test_verify_chain_ok(examiner_user: User) -> None:
     record_audit_event(action="LOGIN", resource_type="user", resource_id="1", actor=examiner_user)
     record_audit_event(action="LOGIN", resource_type="user", resource_id="2", actor=examiner_user)
     record_audit_event(action="LOGIN", resource_type="user", resource_id="3", actor=examiner_user)
     assert verify_chain() == (True, 3, None)
 
 
-def test_verify_chain_detecta_alteracion(examiner_user):
+def test_verify_chain_detecta_alteracion(examiner_user: User) -> None:
     """Alterar el payload de un evento rompe la cadena (primer pk corrupto)."""
     record_audit_event(action="LOGIN", resource_type="user", resource_id="1", actor=examiner_user)
     evento = record_audit_event(
@@ -89,7 +92,7 @@ def test_verify_chain_detecta_alteracion(examiner_user):
     assert first_broken == evento.pk
 
 
-def test_command_verify_audit_chain_exitoso(capsys):
+def test_command_verify_audit_chain_exitoso(capsys: pytest.CaptureFixture[str]) -> None:
     """call_command verify_audit_chain con cadena íntegra -> sin SystemExit."""
     record_audit_event(action="LOGIN", resource_type="user", resource_id="1")
     record_audit_event(action="LOGIN", resource_type="user", resource_id="2")
@@ -98,7 +101,9 @@ def test_command_verify_audit_chain_exitoso(capsys):
     assert "CADENA VÁLIDA" in captured.out
 
 
-def test_command_verify_audit_chain_exit_code_1_al_alterar(capsys):
+def test_command_verify_audit_chain_exit_code_1_al_alterar(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     """Comando termina con SystemExit(1) cuando la cadena está rota."""
     record_audit_event(action="LOGIN", resource_type="user", resource_id="1")
     evento = record_audit_event(action="LOGIN", resource_type="user", resource_id="2")
@@ -111,14 +116,14 @@ def test_command_verify_audit_chain_exit_code_1_al_alterar(capsys):
     assert "CADENA INVÁLIDA" in captured.out
 
 
-def test_compute_hash_determinista():
+def test_compute_hash_determinista() -> None:
     data = {"action": "LOGIN", "actor": "sistema", "payload": {"k": 1}}
     h1 = compute_hash("prev", data)
     h2 = compute_hash("prev", {"payload": {"k": 1}, "actor": "sistema", "action": "LOGIN"})
     assert h1 == h2 and len(h1) == 64
 
 
-def test_actor_null_guarda_sistema(examiner_user):
+def test_actor_null_guarda_sistema(examiner_user: User) -> None:
     evento = record_audit_event(action="ANALYSIS_COMPLETED", resource_type="exam", resource_id="x")
     assert evento.actor is None
     datos = json.loads(json.dumps(evento.payload))

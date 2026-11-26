@@ -45,7 +45,7 @@ def _ctx(
     )
 
 
-def test_determinismo_total():
+def test_determinismo_total() -> None:
     """Misma llamada == mismo resultado (semilla derivada del nombre del signo)."""
     engine = StubAIEngine()
     ctx = _ctx("MARCA DETERMINISTA")
@@ -57,13 +57,13 @@ def test_determinismo_total():
     assert engine.ocr_power(ctx) == engine.ocr_power(ctx)
 
 
-def test_engine_registrado_implementa_interfaz():
+def test_engine_registrado_implementa_interfaz() -> None:
     """get_ai_engine() instancia la clase de settings y cumple la interfaz."""
     engine = get_ai_engine()
     assert isinstance(engine, StubAIEngine)
 
 
-def test_poder_posterior_a_presentacion_es_error():
+def test_poder_posterior_a_presentacion_es_error() -> None:
     """Regla de negocio 5: power_date >= filed_at => issue severity ERROR."""
     engine = StubAIEngine()
     result = engine.ocr_power(_ctx(power_date=date(2025, 12, 1)))
@@ -73,14 +73,14 @@ def test_poder_posterior_a_presentacion_es_error():
     assert "posterior" in mensaje.lower()
 
 
-def test_poder_sin_documento_warning():
+def test_poder_sin_documento_warning() -> None:
     """Sin representante -> issue WARNING (no bloquea accept)."""
     engine = StubAIEngine()
     result = engine.ocr_power(_ctx(power_date=None))
     assert result.issues and all(issue.severity == "WARNING" for issue in result.issues)
 
 
-def test_poder_valido_sin_errores():
+def test_poder_valido_sin_errores() -> None:
     """Poder anterior a la presentación y con fecha -> sin ERROR."""
     engine = StubAIEngine()
     result = engine.ocr_power(_ctx())
@@ -90,7 +90,7 @@ def test_poder_valido_sin_errores():
     assert all(0 <= box.x <= 100 for box in result.bounding_boxes)
 
 
-def test_interferencias_ordenadas_y_tipos():
+def test_interferencias_ordenadas_y_tipos() -> None:
     engine = StubAIEngine()
     result = engine.analyze_interferences(_ctx("CAFÉ CUBANO", klass=30))
     scores = [item.score for item in result.items]
@@ -102,7 +102,7 @@ def test_interferencias_ordenadas_y_tipos():
     )
 
 
-def test_niza_validacion_items():
+def test_niza_validacion_items() -> None:
     engine = StubAIEngine()
     result = engine.validate_niza(_ctx())
     assert result.items
@@ -112,7 +112,7 @@ def test_niza_validacion_items():
         assert item.is_valid == (item.suggested_class == item.current_class)
 
 
-def test_distintividad_generica():
+def test_distintividad_generica() -> None:
     """Un término genérico del rubro => carente de distintividad (NONE)."""
     engine = StubAIEngine()
     result = engine.evaluate_distinctiveness(_ctx("ZAPATO MÁGICO", klass=25))
@@ -122,7 +122,7 @@ def test_distintividad_generica():
     assert result.suggestions
 
 
-def test_draft_dictamen_reject_con_interferencia_alta():
+def test_draft_dictamen_reject_con_interferencia_alta() -> None:
     """Interferencia >=80 => REJECT con fundamentación legal."""
     engine = StubAIEngine()
     bundle = AnalysisBundle(
@@ -146,7 +146,7 @@ def test_draft_dictamen_reject_con_interferencia_alta():
     assert any("Artículo 9" in base for base in result.legal_basis)
 
 
-def test_draft_dictamen_observe_con_poder_error():
+def test_draft_dictamen_observe_con_poder_error() -> None:
     """Poder con issue ERROR => OBSERVE (nunca APPROVE con poder inválido)."""
     engine = StubAIEngine()
     bundle = AnalysisBundle(
@@ -168,7 +168,7 @@ def test_draft_dictamen_observe_con_poder_error():
     assert any("apoderados" in base.lower() for base in result.legal_basis)
 
 
-def test_draft_dictamen_approve_todo_ok():
+def test_draft_dictamen_approve_todo_ok() -> None:
     """Sin interferencias fuertes, Niza y distintividad OK y poder válido => APPROVE."""
     engine = StubAIEngine()
     bundle = AnalysisBundle(
@@ -192,7 +192,7 @@ def test_draft_dictamen_approve_todo_ok():
     assert 0 <= result.confidence <= 100
 
 
-def test_sampling_weight_feedback_negativo_pesa_3x():
+def test_sampling_weight_feedback_negativo_pesa_3x() -> None:
     """Regla 8 con los defaults de settings: correct/reject pesan 3x vs accept."""
     from django.conf import settings
 
@@ -204,7 +204,7 @@ def test_sampling_weight_feedback_negativo_pesa_3x():
     assert settings.AI_FEEDBACK_NEGATIVE_WEIGHT / settings.AI_FEEDBACK_POSITIVE_WEIGHT == 3.0
 
 
-def test_sampling_weight_from_settings():
+def test_sampling_weight_from_settings() -> None:
     """Hallazgo P2.8: los pesos se leen de settings, NO están hardcodeados.
 
     Con override de entorno (AI_FEEDBACK_NEGATIVE_WEIGHT /

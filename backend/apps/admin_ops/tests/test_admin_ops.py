@@ -1,9 +1,14 @@
 """Pruebas de admin_ops y model_registry: retrain, rollback, monitoring y permisos."""
 
-import pytest
+import uuid
 
+import pytest
+from rest_framework.test import APIClient
+
+from apps.accounts.models import User
 from apps.admin_ops.models import RetrainJob, RetrainStatus
 from apps.audit.models import AuditEvent
+from apps.exams.models import Exam
 from apps.model_registry.models import ModelVersion, VersionStatus
 from apps.model_registry.services import activate_version
 
@@ -14,11 +19,11 @@ MONITORING_URL = "/api/v1/admin/monitoring"
 VERSIONS_URL = "/api/v1/admin/model-versions"
 
 
-def _rollback_url(version_id):  # type: ignore[no-untyped-def]
+def _rollback_url(version_id: uuid.UUID) -> str:
     return f"{VERSIONS_URL}/{version_id}/rollback"
 
 
-def test_retrain_admin_crea_version_activa(admin_client):
+def test_retrain_admin_crea_version_activa(admin_client: APIClient) -> None:
     """POST /admin/retrain (ADMIN) -> {jobId}; nueva versión ACTIVE y anterior ARCHIVED."""
     antigua = ModelVersion.objects.create(
         version="v1.4.2",
@@ -41,7 +46,7 @@ def test_retrain_admin_crea_version_activa(admin_client):
     assert AuditEvent.objects.filter(action="MODEL_RETRAINED").exists()
 
 
-def test_retrain_sin_reason_ok(admin_client):
+def test_retrain_sin_reason_ok(admin_client: APIClient) -> None:
     """POST /admin/retrain sin body -> 200 {jobId} (reason opcional)."""
     response = admin_client.post(RETRAIN_URL, {}, format="json")
     assert response.status_code == 200
@@ -49,15 +54,15 @@ def test_retrain_sin_reason_ok(admin_client):
 
 
 @pytest.mark.parametrize("client_fixture", ["examiner_client", "supervisor_client"])
-def test_retrain_403_para_no_admin(client_fixture, request):
+def test_retrain_403_para_no_admin(client_fixture: str, request: pytest.FixtureRequest) -> None:
     """403 {code: FORBIDDEN} para EXAMINER y SUPERVISOR."""
-    client = request.getfixturevalue(client_fixture)
+    client: APIClient = request.getfixturevalue(client_fixture)
     response = client.post(RETRAIN_URL, {}, format="json")
     assert response.status_code == 403
     assert response.json()["code"] == "FORBIDDEN"
 
 
-def test_retrain_rechazado_si_ya_hay_running(admin_client):
+def test_retrain_rechazado_si_ya_hay_running(admin_client: APIClient) -> None:
     """Nunca deben coexistir dos re-entrenamientos (409 RETRAIN_IN_PROGRESS)."""
     RetrainJob.objects.create(trigger="AUTO_100", status="RUNNING")
     response = admin_client.post(RETRAIN_URL, {}, format="json")
@@ -65,7 +70,7 @@ def test_retrain_rechazado_si_ya_hay_running(admin_client):
     assert response.json()["details"]["reason"] == "RETRAIN_IN_PROGRESS"
 
 
-def test_monitoring_estructura_camel_case(admin_client):
+def test_monitoring_estructura_camel_case(admin_client: APIClient) -> None:
     """GET /admin/monitoring -> MonitoringMetrics completo con claves camelCase."""
     from apps.exams.tests.factories import ExamFactory
 
@@ -98,13 +103,13 @@ def test_monitoring_estructura_camel_case(admin_client):
     }
 
 
-def test_monitoring_403_examiner(examiner_client):
+def test_monitoring_403_examiner(examiner_client: APIClient) -> None:
     response = examiner_client.get(MONITORING_URL)
     assert response.status_code == 403
     assert response.json()["code"] == "FORBIDDEN"
 
 
-def test_model_versions_lista_supervisor(supervisor_client):
+def test_model_versions_lista_supervisor(supervisor_client: APIClient) -> None:
     """GET /admin/model-versions (SUPERVISOR ok) -> ModelVersion[] sin paginar."""
     ModelVersion.objects.create(
         version="v1.0.0", status=VersionStatus.ARCHIVED, metrics={"f1": 0.7}
@@ -122,11 +127,11 @@ def test_model_versions_lista_supervisor(supervisor_client):
     assert body[0]["trainedBy"] == "sistema"
 
 
-def test_model_versions_403_examiner(examiner_client):
+def test_model_versions_403_examiner(examiner_client: APIClient) -> None:
     assert examiner_client.get(VERSIONS_URL).status_code == 403
 
 
-def test_rollback_a_version_mas_antigua(admin_client):
+def test_rollback_a_version_mas_antigua(admin_client: APIClient) -> None:
     """Rollback a versión previa siempre permitido -> versión ACTIVE de nuevo."""
     antigua = ModelVersion.objects.create(
         version="v1.2.0", status=VersionStatus.ARCHIVED, metrics={"f1": 0.80}
@@ -146,7 +151,7 @@ def test_rollback_a_version_mas_antigua(admin_client):
     assert AuditEvent.objects.filter(action="MODEL_ROLLBACK").exists()
 
 
-def test_rollback_409_f1_degradation(admin_client):
+def test_rollback_409_f1_degradation(admin_client: APIClient) -> None:
     """Regla 4: rollback a versión MÁS NUEVA con F1 degradado >5% -> 409."""
     activa = ModelVersion.objects.create(
         version="v1.3.0", status=VersionStatus.ACTIVE, metrics={"f1": 0.80}
@@ -165,22 +170,20 @@ def test_rollback_409_f1_degradation(admin_client):
     assert degradada.status == VersionStatus.SHADOW
 
 
-def test_rollback_409_ya_activa(admin_client):
+def test_rollback_409_ya_activa(admin_client: APIClient) -> None:
     activa = ModelVersion.objects.create(version="v1.0.0", status=VersionStatus.ACTIVE)
     response = admin_client.post(_rollback_url(activa.pk), {}, format="json")
     assert response.status_code == 409
     assert response.json()["details"]["reason"] == "ALREADY_ACTIVE"
 
 
-def test_rollback_404(admin_client):
-    import uuid
-
+def test_rollback_404(admin_client: APIClient) -> None:
     response = admin_client.post(_rollback_url(uuid.uuid4()), {}, format="json")
     assert response.status_code == 404
     assert response.json()["code"] == "NOT_FOUND"
 
 
-def test_activate_version_unico_active(admin_client):
+def test_activate_version_unico_active(admin_client: APIClient) -> None:
     """La restricción parcial garantiza una única ACTIVE (regla de negocio)."""
     v1 = ModelVersion.objects.create(
         version="v1.0.0", status=VersionStatus.ACTIVE, metrics={"f1": 0.8}
@@ -195,7 +198,7 @@ def test_activate_version_unico_active(admin_client):
     assert ModelVersion.objects.filter(status=VersionStatus.ACTIVE).count() == 1
 
 
-def test_retrain_con_feedback_consumido(admin_client, analyzed_exam):
+def test_retrain_con_feedback_consumido(admin_client: APIClient, analyzed_exam: Exam) -> None:
     """El re-entrenamiento marca el feedback pendiente como usado (regla 3)."""
     from apps.feedback.models import Feedback
 
@@ -209,7 +212,9 @@ def test_retrain_con_feedback_consumido(admin_client, analyzed_exam):
     assert Feedback.objects.filter(used_in_training=False).count() == 0
 
 
-def test_retrain_abortado_por_f1_degradacion(admin_client, monkeypatch):
+def test_retrain_abortado_por_f1_degradacion(
+    admin_client: APIClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Regla 4 dentro de la tarea: F1 nuevo <95% del activo -> job ABORTED.
 
     Se parchea random.Random del módulo de la tarea para forzar una fuerte
@@ -223,7 +228,7 @@ def test_retrain_abortado_por_f1_degradacion(admin_client, monkeypatch):
     class RngDegradado:
         """RNG controlado: siempre devuelve el mínimo permitido."""
 
-        def __init__(self, seed):  # type: ignore[no-untyped-def]
+        def __init__(self, seed: str) -> None:
             pass
 
         def uniform(self, a: float, b: float) -> float:
@@ -241,18 +246,21 @@ def test_retrain_abortado_por_f1_degradacion(admin_client, monkeypatch):
     assert ModelVersion.objects.filter(status=VersionStatus.SHADOW).count() == 1
 
 
-def test_selectores_admin_ops():
+def test_selectores_admin_ops() -> None:
     """list_retrain_jobs/get_running_retrain_job funcionan como consultas."""
     from apps.admin_ops.selectors import get_running_retrain_job, list_retrain_jobs
 
     RetrainJob.objects.create(trigger="AUTO_100", status="RUNNING")
     RetrainJob.objects.create(trigger="MANUAL", status="SUCCESS")
-    assert get_running_retrain_job() is not None
-    assert get_running_retrain_job().trigger == "AUTO_100"
+    running = get_running_retrain_job()
+    assert running is not None
+    assert running.trigger == "AUTO_100"
     assert list_retrain_jobs(limit=1).count() == 1
 
 
-def test_monitoring_con_decisiones(admin_client, examiner_user, analyzed_exam):
+def test_monitoring_con_decisiones(
+    admin_client: APIClient, examiner_user: User, analyzed_exam: Exam
+) -> None:
     """La tasa de aceptación mensual se calcula con las decisiones reales."""
     from apps.decisions.services import submit_decision
 
@@ -266,7 +274,7 @@ def test_monitoring_con_decisiones(admin_client, examiner_user, analyzed_exam):
     assert body["avgProcessingTimeDays"] >= 0
 
 
-def test_selectores_model_registry():
+def test_selectores_model_registry() -> None:
     """list_versions/get_version_by_id del model_registry (solo lectura)."""
     from apps.model_registry.selectors import get_version_by_id, list_versions
 

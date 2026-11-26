@@ -74,4 +74,4 @@ class RetrainJob(UUIDModel, TimeStampedModel):
         ]
 
     def __str__(self) -> str:
-        return f"Retrain {self.pk[:8]} ({self.trigger}/{self.status})"
+        return f"Retrain {str(self.pk)[:8]} ({self.trigger}/{self.status})"

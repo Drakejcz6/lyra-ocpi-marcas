@@ -69,4 +69,4 @@ class BatchJob(UUIDModel, TimeStampedModel):
         ordering = ["-created_at"]
 
     def __str__(self) -> str:
-        return f"Lote {self.pk[:8]} ({self.status})"
+        return f"Lote {str(self.pk)[:8]} ({self.status})"

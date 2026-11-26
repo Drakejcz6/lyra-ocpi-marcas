@@ -1,6 +1,9 @@
 """Pruebas de autenticación: login, refresh con rotación, logout y /me."""
 
 import pytest
+from rest_framework.test import APIClient
+
+from apps.accounts.models import User
 
 pytestmark = pytest.mark.django_db
 
@@ -22,7 +25,7 @@ USER_CONTRACT_KEYS = {
 }
 
 
-def test_login_ok_devuelve_claves_camel_case(api_client, examiner_user):
+def test_login_ok_devuelve_claves_camel_case(api_client: APIClient, examiner_user: User) -> None:
     """POST /auth/login con credenciales válidas -> access/refresh/user camelCase."""
     examiner_user.set_password("OcpiExamen#2025")
     examiner_user.save(update_fields=["password"])
@@ -43,7 +46,7 @@ def test_login_ok_devuelve_claves_camel_case(api_client, examiner_user):
     assert body["user"]["firstName"] == examiner_user.first_name
 
 
-def test_login_invalido_401_formato_contrato(api_client, examiner_user):
+def test_login_invalido_401_formato_contrato(api_client: APIClient, examiner_user: User) -> None:
     """POST /auth/login con contraseña errónea -> 401 {code: UNAUTHORIZED}."""
     response = api_client.post(
         LOGIN_URL, {"username": examiner_user.username, "password": "incorrecta"}, format="json"
@@ -54,7 +57,7 @@ def test_login_invalido_401_formato_contrato(api_client, examiner_user):
     assert body["message"]
 
 
-def test_login_usuario_inactivo_401(api_client, examiner_user):
+def test_login_usuario_inactivo_401(api_client: APIClient, examiner_user: User) -> None:
     """Un usuario desactivado no puede iniciar sesión."""
     examiner_user.is_active = False
     examiner_user.save(update_fields=["is_active"])
@@ -69,7 +72,9 @@ def test_login_usuario_inactivo_401(api_client, examiner_user):
     assert response.json()["code"] == "UNAUTHORIZED"
 
 
-def test_refresh_rota_y_blacklistea_el_token_anterior(api_client, examiner_user):
+def test_refresh_rota_y_blacklistea_el_token_anterior(
+    api_client: APIClient, examiner_user: User
+) -> None:
     """Segundo uso del mismo refresh tras la rotación -> 401 UNAUTHORIZED."""
     examiner_user.set_password("OcpiExamen#2025")
     examiner_user.save(update_fields=["password"])
@@ -90,14 +95,14 @@ def test_refresh_rota_y_blacklistea_el_token_anterior(api_client, examiner_user)
     assert second.json()["code"] == "UNAUTHORIZED"
 
 
-def test_refresh_con_token_invalido_401(api_client):
+def test_refresh_con_token_invalido_401(api_client: APIClient) -> None:
     """Refresh con cadena arbitraria -> 401 {code: UNAUTHORIZED}."""
     response = api_client.post(REFRESH_URL, {"refresh": "no-es-un-token"}, format="json")
     assert response.status_code == 401
     assert response.json()["code"] == "UNAUTHORIZED"
 
 
-def test_logout_devuelve_204_y_blacklista(api_client, examiner_user):
+def test_logout_devuelve_204_y_blacklista(api_client: APIClient, examiner_user: User) -> None:
     """POST /auth/logout -> 204; el refresh enviado queda inutilizable."""
     examiner_user.set_password("OcpiExamen#2025")
     examiner_user.save(update_fields=["password"])
@@ -115,14 +120,14 @@ def test_logout_devuelve_204_y_blacklista(api_client, examiner_user):
     assert reused.status_code == 401
 
 
-def test_logout_sin_refresh_igual_204(api_client, examiner_user):
+def test_logout_sin_refresh_igual_204(api_client: APIClient, examiner_user: User) -> None:
     """Logout sin cuerpo -> 204 siempre (el cliente descarta los tokens)."""
     client = api_client
     client.force_authenticate(user=examiner_user)
     assert client.post(LOGOUT_URL, {}, format="json").status_code == 204
 
 
-def test_me_devuelve_usuario_autenticado(examiner_client, examiner_user):
+def test_me_devuelve_usuario_autenticado(examiner_client: APIClient, examiner_user: User) -> None:
     """GET /me -> contrato User del propio usuario."""
     response = examiner_client.get(ME_URL)
     assert response.status_code == 200
@@ -132,7 +137,7 @@ def test_me_devuelve_usuario_autenticado(examiner_client, examiner_user):
     assert body["role"] == "EXAMINER"
 
 
-def test_me_sin_token_401(api_client):
+def test_me_sin_token_401(api_client: APIClient) -> None:
     """GET /me sin autenticación -> 401 {code: UNAUTHORIZED}."""
     response = api_client.get(ME_URL)
     assert response.status_code == 401
@@ -146,7 +151,9 @@ def test_me_sin_token_401(api_client):
         ("examiner_t", "", "VALIDATION"),
     ],
 )
-def test_login_payload_invalido_400(api_client, examiner_user, username, password, code):
+def test_login_payload_invalido_400(
+    api_client: APIClient, examiner_user: User, username: str, password: str, code: str
+) -> None:
     """Cuerpo incompleto del login -> 400 VALIDATION."""
     response = api_client.post(
         LOGIN_URL, {"username": username, "password": password}, format="json"

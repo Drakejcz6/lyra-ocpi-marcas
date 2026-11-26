@@ -80,3 +80,34 @@ def test_purge_batch_no_toca_examenes_de_negocio() -> None:
     # El examen del lote PERSISTE: es registro de negocio, no resultado efímero.
     assert Exam.objects.filter(pk=exam_id).exists()
     assert not BatchJob.objects.filter(pk=job.pk).exists()
+
+
+def test_purge_batch_results_comando_dry_run_por_defecto(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`manage.py purge_old_batch_results` SIN --no-dry-run es SEGURO: solo informa.
+
+    Simetría con `purge_old_feedback`: el comando es seguro por defecto (dry-run
+    informa candidates/affected) y la ejecución real exige --no-dry-run — la
+    MISMA política que la tarea semanal de beat `purge_batch_results`.
+    """
+    from django.core.management import call_command
+
+    user = UserFactory(role="ADMIN", username="batch_cmd_admin")
+    job = create_batch(file_names=["cmd-01.pdf"], created_by=user)
+    BatchJob.objects.filter(pk=job.pk).update(created_at=timezone.now() - timedelta(days=120))
+
+    # 1) Dry-run por defecto: informa SIN borrar.
+    call_command("purge_old_batch_results")
+    salida = capsys.readouterr().out
+    assert '"dry_run": true' in salida
+    assert '"candidates": 1' in salida
+    assert '"affected": 0' in salida
+    assert BatchJob.objects.filter(pk=job.pk).exists()
+
+    # 2) Ejecución real explícita: elimina el registro operacional del lote.
+    call_command("purge_old_batch_results", "--no-dry-run")
+    salida = capsys.readouterr().out
+    assert '"dry_run": false' in salida
+    assert '"affected": 1' in salida
+    assert not BatchJob.objects.filter(pk=job.pk).exists()

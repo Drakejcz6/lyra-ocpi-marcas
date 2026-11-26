@@ -12,12 +12,19 @@ serializan: el segundo ve el nuevo estado y aborta con 409 ALREADY_ACTIVE, y la
 restricción parcial `unique_active_model_version` impide dos ACTIVE en BD.
 """
 
+from typing import TYPE_CHECKING
+
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 
 from apps.audit.services import AuditAction, record_audit_event
 from apps.common.exceptions import ApiError, business_conflict
 from apps.model_registry.models import ModelVersion, VersionStatus
+
+if TYPE_CHECKING:  # pragma: no cover
+    from rest_framework.request import Request
+
+    from apps.accounts.models import User
 
 F1_DEGRADATION_FACTOR = 0.95  # umbral: >=95% del F1 activo
 
@@ -56,7 +63,7 @@ def activate_version(new_version: ModelVersion, *, demote_note: str) -> ModelVer
     return new_version
 
 
-def rollback_to_version(version_id: str, user, request) -> ModelVersion:
+def rollback_to_version(version_id: str, user: "User", request: "Request") -> ModelVersion:
     """Rollback manual del ADMIN a una versión previa; devuelve la versión activada.
 
     Lanza ApiError NOT_FOUND si la versión no existe y business_conflict si ya

@@ -1,8 +1,10 @@
 """Vistas de model_registry: listado de versiones y rollback (solo ADMIN, idempotente)."""
 
+from django.db.models import QuerySet
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import generics
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
@@ -14,6 +16,7 @@ from apps.common.idempotency import (
 )
 from apps.common.permissions import IsAdmin, IsSupervisorOrAdmin
 from apps.common.schema import ApiErrorSerializer
+from apps.model_registry.models import ModelVersion
 from apps.model_registry.selectors import list_versions
 from apps.model_registry.serializers import ModelVersionSerializer
 from apps.model_registry.services import rollback_to_version
@@ -32,7 +35,8 @@ class ModelVersionsListView(generics.ListAPIView):
     pagination_class = None
     serializer_class = ModelVersionSerializer
 
-    def get_queryset(self):  # type: ignore[no-untyped-def]
+    def get_queryset(self) -> QuerySet[ModelVersion]:
+        """Versiones ACTIVE -> SHADOW -> ARCHIVED por fecha desc (selector P2.7)."""
         return list_versions()
 
 
@@ -68,7 +72,7 @@ class RollbackView(APIView):
         parameters=[idempotency_header_parameter(required=False), replay_header_parameter()],
     )
     @idempotent(scope="rollback", required=False)
-    def post(self, request, *args, **kwargs) -> Response:
+    def post(self, request: Request, *args: object, **kwargs: object) -> Response:
         """Ejecuta el rollback con las reglas de negocio y devuelve la versión."""
         version_id: str = str(kwargs["version_id"])
         version = rollback_to_version(version_id, request.user, request)

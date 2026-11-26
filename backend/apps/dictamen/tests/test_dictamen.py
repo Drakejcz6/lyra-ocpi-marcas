@@ -1,8 +1,13 @@
 """Pruebas del dictamen: generación IA, edición humana y exportación PDF."""
 
-import pytest
+from typing import cast
 
+import pytest
+from rest_framework.test import APIClient
+
+from apps.accounts.models import User
 from apps.dictamen.models import DraftDictamen, GeneratedBy, Recommendation
+from apps.exams.models import Exam
 
 pytestmark = pytest.mark.django_db
 
@@ -20,7 +25,9 @@ skip_pdf = pytest.mark.skipif(
 )
 
 
-def test_generate_201_con_recomendacion_coherente(examiner_client, analyzed_exam):
+def test_generate_201_con_recomendacion_coherente(
+    examiner_client: APIClient, analyzed_exam: Exam
+) -> None:
     """POST /draft (201) -> DraftDictamen con recomendación coherente con el análisis."""
     response = examiner_client.post(DRAFT_URL.format(exam_id=analyzed_exam.pk))
     assert response.status_code == 201
@@ -48,7 +55,9 @@ def test_generate_201_con_recomendacion_coherente(examiner_client, analyzed_exam
     assert body["legalBasis"]
 
 
-def test_recommendation_coherente_con_interferencia_alta(examiner_client, examiner_user):
+def test_recommendation_coherente_con_interferencia_alta(
+    examiner_client: APIClient, examiner_user: User
+) -> None:
     """Recomendación REJECT si el análisis real detectó interferencia >=80.
 
     'CAFE CUBANO' (cl. 30) produce una interferencia >=80 con el stub
@@ -59,7 +68,10 @@ def test_recommendation_coherente_con_interferencia_alta(examiner_client, examin
     from apps.exams.tasks import run_analysis
     from apps.exams.tests.factories import ExamFactory
 
-    exam = ExamFactory(trademark_name="CAFE CUBANO", niza_class=30, products=[("Café molido", 30)])
+    exam = cast(
+        Exam,
+        ExamFactory(trademark_name="CAFE CUBANO", niza_class=30, products=[("Café molido", 30)]),
+    )
     run_analysis(str(exam.pk), create_job("Análisis"))
     response = examiner_client.post(DRAFT_URL.format(exam_id=exam.pk))
     assert response.status_code == 201
@@ -69,7 +81,9 @@ def test_recommendation_coherente_con_interferencia_alta(examiner_client, examin
     assert response.json()["recommendation"] == "REJECT"
 
 
-def test_patch_marca_humano_y_edited_by(examiner_client, examiner_user, analyzed_exam):
+def test_patch_marca_humano_y_edited_by(
+    examiner_client: APIClient, examiner_user: User, analyzed_exam: Exam
+) -> None:
     """PATCH /draft -> generatedBy=HUMANO, editedBy username y 200."""
     examiner_client.post(DRAFT_URL.format(exam_id=analyzed_exam.pk))
     response = examiner_client.patch(
@@ -87,7 +101,7 @@ def test_patch_marca_humano_y_edited_by(examiner_client, examiner_user, analyzed
     assert draft.generated_by == GeneratedBy.HUMANO
 
 
-def test_patch_sin_draft_404(examiner_client, exam):
+def test_patch_sin_draft_404(examiner_client: APIClient, exam: Exam) -> None:
     response = examiner_client.patch(
         DRAFT_URL.format(exam_id=exam.pk), {"conclusion": "x"}, format="json"
     )
@@ -95,7 +109,7 @@ def test_patch_sin_draft_404(examiner_client, exam):
     assert response.json()["code"] == "NOT_FOUND"
 
 
-def test_regeneracion_incrementa_version(examiner_client, analyzed_exam):
+def test_regeneracion_incrementa_version(examiner_client: APIClient, analyzed_exam: Exam) -> None:
     """POST -> PATCH -> POST -> versiones 1, 2 y 3 (P2.11: cada PATCH versiona).
 
     Desde el hallazgo P2.11 el PATCH humano TAMBIÉN crea una versión (v2) y
@@ -112,7 +126,7 @@ def test_regeneracion_incrementa_version(examiner_client, analyzed_exam):
     assert second["editedBy"] is None  # regenerada por IA
 
 
-def test_generate_sin_analisis_409(examiner_client, exam):
+def test_generate_sin_analisis_409(examiner_client: APIClient, exam: Exam) -> None:
     """Sin análisis completo -> 409 ANALYSIS_INCOMPLETE."""
     response = examiner_client.post(DRAFT_URL.format(exam_id=exam.pk))
     assert response.status_code == 409
@@ -120,7 +134,7 @@ def test_generate_sin_analisis_409(examiner_client, exam):
 
 
 @skip_pdf
-def test_pdf_bytes(examiner_client, analyzed_exam):
+def test_pdf_bytes(examiner_client: APIClient, analyzed_exam: Exam) -> None:
     """GET /draft/pdf con weasyprint -> bytes %PDF y cabecera de descarga."""
     examiner_client.post(DRAFT_URL.format(exam_id=analyzed_exam.pk))
     response = examiner_client.get(PDF_URL.format(exam_id=analyzed_exam.pk))
@@ -131,7 +145,9 @@ def test_pdf_bytes(examiner_client, analyzed_exam):
 
 
 @skip_pdf
-def test_pdf_409_power_invalid_para_aprove(examiner_client, bad_power_exam):
+def test_pdf_409_power_invalid_para_aprove(
+    examiner_client: APIClient, bad_power_exam: Exam
+) -> None:
     """Regla 10: dictamen APPROVE con poder ERROR -> 409 POWER_INVALID."""
     from apps.common.jobs import create_job
     from apps.exams.tasks import run_analysis
@@ -155,13 +171,15 @@ def test_pdf_409_power_invalid_para_aprove(examiner_client, bad_power_exam):
 
 
 @skip_pdf
-def test_pdf_sin_draft_404(examiner_client, exam):
+def test_pdf_sin_draft_404(examiner_client: APIClient, exam: Exam) -> None:
     response = examiner_client.get(PDF_URL.format(exam_id=exam.pk))
     assert response.status_code == 404
     assert response.json()["code"] == "NOT_FOUND"
 
 
-def test_pdf_501_si_weasyprint_no_importable(examiner_client, analyzed_exam, monkeypatch):
+def test_pdf_501_si_weasyprint_no_importable(
+    examiner_client: APIClient, analyzed_exam: Exam, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Sin weasyprint el servidor responde 501 {code: SERVER}."""
     import sys
 

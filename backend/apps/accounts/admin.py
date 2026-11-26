@@ -12,8 +12,8 @@ class UserAdmin(BaseUserAdmin):
 
     list_display = ("username", "email", "role", "is_active", "last_login")
     list_filter = ("role", "is_active")
-    fieldsets = BaseUserAdmin.fieldsets + (("Rol OCPI", {"fields": ("role",)}),)
-    add_fieldsets = BaseUserAdmin.add_fieldsets + (("Rol OCPI", {"fields": ("role",)}),)
+    fieldsets = (*(BaseUserAdmin.fieldsets or ()), ("Rol OCPI", {"fields": ("role",)}))
+    add_fieldsets = (*(BaseUserAdmin.add_fieldsets or ()), ("Rol OCPI", {"fields": ("role",)}))
 
 
 admin.site.site_header = "OCPI - Administración"

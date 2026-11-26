@@ -26,7 +26,7 @@ class UserFactory(factory.django.DjangoModelFactory):
 
     @factory.post_generation
     def set_plain_password(
-        obj: User, create: bool, extracted: str | None, **kwargs
+        obj: User, create: bool, extracted: str | None, **kwargs: object
     ) -> None:  # noqa: FBT001
         """Re-hashea con la contraseña en texto plano si se aporta."""
         if extracted:

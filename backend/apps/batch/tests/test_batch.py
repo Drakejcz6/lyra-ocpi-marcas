@@ -8,6 +8,9 @@ import uuid
 
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
+from rest_framework.test import APIClient
+
+from apps.accounts.models import User
 
 pytestmark = pytest.mark.django_db
 
@@ -19,7 +22,7 @@ def _idem_key() -> str:
     return str(uuid.uuid4())
 
 
-def test_post_json_tres_archivos_completa(examiner_client, examiner_user):
+def test_post_json_tres_archivos_completa(examiner_client: APIClient, examiner_user: User) -> None:
     """POST /batch JSON {files:[3]} -> 201 {batchId}; EAGER deja el lote COMPLETED."""
     files = ["solicitud-cafe.pdf", "solicitud-agua.png", "solicitud-ron.jpg"]
     response = examiner_client.post(
@@ -54,7 +57,7 @@ def test_post_json_tres_archivos_completa(examiner_client, examiner_user):
     assert all(exam.status == "AI_COMPLETED" for exam in examenes)
 
 
-def test_post_once_filas_400(examiner_client):
+def test_post_once_filas_400(examiner_client: APIClient) -> None:
     """11 archivos superan el máximo de 10 -> 400 VALIDATION."""
     files = [f"doc{i}.pdf" for i in range(11)]
     response = examiner_client.post(
@@ -67,7 +70,7 @@ def test_post_once_filas_400(examiner_client):
     assert response.json()["code"] == "VALIDATION"
 
 
-def test_post_vacio_400(examiner_client):
+def test_post_vacio_400(examiner_client: APIClient) -> None:
     """0 archivos -> 400 VALIDATION."""
     response = examiner_client.post(
         BATCH_URL,
@@ -78,7 +81,7 @@ def test_post_vacio_400(examiner_client):
     assert response.status_code == 400
 
 
-def test_post_formato_no_permitido_400(examiner_client):
+def test_post_formato_no_permitido_400(examiner_client: APIClient) -> None:
     """Extensión fuera de PDF/PNG/JPG -> 400 VALIDATION con mensaje."""
     response = examiner_client.post(
         BATCH_URL,
@@ -91,7 +94,7 @@ def test_post_formato_no_permitido_400(examiner_client):
     assert "docx" in response.json()["message"]
 
 
-def test_post_multipart(examiner_client):
+def test_post_multipart(examiner_client: APIClient) -> None:
     """POST /batch multipart con 2 archivos -> 201 y lote COMPLETED.
 
     Los fixtures llevan las firmas reales (hallazgo P2.3): desde la
@@ -124,7 +127,7 @@ def test_post_multipart(examiner_client):
     assert all(item["status"] == "DONE" for item in batch["items"])
 
 
-def test_lista_lotes(examiner_client):
+def test_lista_lotes(examiner_client: APIClient) -> None:
     """GET /batch -> BatchStatus[] ordenado por createdAt desc."""
     examiner_client.post(
         BATCH_URL,
@@ -149,13 +152,13 @@ def test_lista_lotes(examiner_client):
     assert body[0]["createdAt"] >= body[1]["createdAt"]  # orden createdAt desc
 
 
-def test_batch_404_inexistente(examiner_client):
+def test_batch_404_inexistente(examiner_client: APIClient) -> None:
     response = examiner_client.get(f"{BATCH_URL}/{uuid.uuid4()}")
     assert response.status_code == 404
     assert response.json()["code"] == "NOT_FOUND"
 
 
-def test_batch_procesamiento_idempotente(examiner_client):
+def test_batch_procesamiento_idempotente(examiner_client: APIClient) -> None:
     """Re-lanzar la tarea sobre un lote COMPLETED no duplica exámenes."""
     from apps.batch.models import BatchJob
     from apps.batch.tasks import process_batch

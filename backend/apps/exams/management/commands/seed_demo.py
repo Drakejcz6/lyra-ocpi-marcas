@@ -536,9 +536,13 @@ class Command(BaseCommand):
         conteo: dict[str, int] = {
             estado: Exam.objects.filter(status=estado).count() for estado in ExamStatus.values
         }
-        confianzas = list(
-            Exam.objects.exclude(ai_confidence__isnull=True).values_list("ai_confidence", flat=True)
-        )
+        confianzas: list[float] = [
+            valor
+            for valor in Exam.objects.exclude(ai_confidence__isnull=True).values_list(
+                "ai_confidence", flat=True
+            )
+            if valor is not None
+        ]
         minimas = sorted(confianzas)[:3]
         maxima = max(confianzas, default=None)
         minima = min(confianzas, default=None)

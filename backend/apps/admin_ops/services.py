@@ -16,6 +16,7 @@ import json
 import logging
 import urllib.request
 from datetime import date, datetime, time
+from typing import TYPE_CHECKING
 
 from django.conf import settings
 from django.core.mail import send_mail
@@ -28,6 +29,12 @@ from apps.common.exceptions import business_conflict
 from apps.common.jobs import register_job
 from apps.common.locks import acquire_lock, release_lock
 from apps.model_registry.models import ModelVersion
+
+if TYPE_CHECKING:  # pragma: no cover
+    from django.db.models import Manager
+
+    from apps.exams.models import Exam
+    from apps.interference.models import Interference
 
 logger = logging.getLogger("ocpi.admin_ops")
 
@@ -133,17 +140,23 @@ def _start_of_month_window(today: date, *, months: int) -> date:
     return date(year, month, 1)
 
 
-def _avg_processing_days(exams) -> float:
+def _avg_processing_days(exams: "Manager[Exam]") -> float:
     """Promedio de días entre created_at y last_analysis_at (1 decimal)."""
     deltas: list[int] = []
     for last, created in exams.filter(last_analysis_at__isnull=False).values_list(
         "last_analysis_at", "created_at"
     ):
+        # Defensa tipada: el filtro excluye los NULL (last_analysis_at) y
+        # created_at es NOT NULL; el guard no cambia el comportamiento.
+        if last is None or created is None:
+            continue
         deltas.append((last - created).days)
     return round(sum(deltas) / len(deltas), 1) if deltas else 0.0
 
 
-def _interferences_per_exam(exams, interference_model) -> float:
+def _interferences_per_exam(
+    exams: "Manager[Exam]", interference_model: "type[Interference]"
+) -> float:
     """Promedio de interferencias detectadas por examen analizado (1 decimal).
 
     Si el modelo Interference expone el FK `exam` (agente 2-a), cuenta solo las

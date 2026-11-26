@@ -3,7 +3,7 @@
 import logging
 from typing import TYPE_CHECKING
 
-from celery import shared_task
+from celery import Task, shared_task
 from django.utils import timezone
 
 from apps.ai_engine.registry import get_ai_engine
@@ -61,7 +61,7 @@ def _revert_exam_on_failure(exam_id: str) -> None:
     acks_late=True,
     name="apps.exams.tasks.run_analysis",
 )
-def run_analysis(self, exam_id: str, job_id: str, lock_token: str | None = None) -> None:
+def run_analysis(self: Task, exam_id: str, job_id: str, lock_token: str | None = None) -> None:
     """Ejecuta las 4 etapas del motor de IA y consolida el score del examen.
 
     Idempotente: re-ejecutar sobrescribe los resultados (los save_* de las

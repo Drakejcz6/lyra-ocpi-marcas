@@ -8,6 +8,7 @@
 """
 
 import pytest
+from rest_framework.test import APIClient
 
 from apps.common.tests.throttle_helpers import rates
 
@@ -24,7 +25,7 @@ def _idem_key() -> str:
     return str(uuid.uuid4())
 
 
-def test_batch_get_no_consume_cuota_de_subida(examiner_client):
+def test_batch_get_no_consume_cuota_de_subida(examiner_client: APIClient) -> None:
     """GET /batch (histórico) responde 200 aunque el scope batch esté agotado."""
     with rates(batch="1/hour"):
         primera = examiner_client.post(
@@ -49,7 +50,7 @@ def test_batch_get_no_consume_cuota_de_subida(examiner_client):
         assert segundo.json()["message"]
 
 
-def test_batch_post_throttled_a_partir_del_limite(examiner_client):
+def test_batch_post_throttled_a_partir_del_limite(examiner_client: APIClient) -> None:
     """6 POST /batch con límite 5/hour -> el sexto responde 429."""
     with rates(batch="5/hour"):
         codes = []
@@ -73,7 +74,7 @@ def test_batch_post_throttled_a_partir_del_limite(examiner_client):
     assert "Demasiadas solicitudes" in sexto.json()["message"]
 
 
-def test_jobs_polling_no_agota_cuota_user(examiner_client):
+def test_jobs_polling_no_agota_cuota_user(examiner_client: APIClient) -> None:
     """El polling de /jobs/{id} usa el scope `jobs`, no el global `user`.
 
     Con user=1/min, un endpoint normal responde 429 a la segunda petición;

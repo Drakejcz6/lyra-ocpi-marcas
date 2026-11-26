@@ -6,9 +6,11 @@ un único icontains sin joins.
 """
 
 import unicodedata
+from collections.abc import Iterable
 
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
+from django.db.models.base import ModelBase
 
 from apps.common.models import UUIDModel
 
@@ -41,7 +43,14 @@ class NizaGlossaryItem(UUIDModel):
     def __str__(self) -> str:
         return f"[{self.niza_class}] {self.term}"
 
-    def save(self, *args, **kwargs) -> None:
+    def save(
+        self,
+        *,
+        force_insert: bool | tuple[ModelBase, ...] = False,
+        force_update: bool = False,
+        using: str | None = None,
+        update_fields: Iterable[str] | None = None,
+    ) -> None:
         """Recalcula el texto denormalizado de búsqueda antes de guardar."""
         synonyms = self.synonyms if isinstance(self.synonyms, list) else []
         self.search_text = fold_text(
@@ -53,4 +62,9 @@ class NizaGlossaryItem(UUIDModel):
                 ]
             )
         )[:1000]
-        super().save(*args, **kwargs)
+        super().save(
+            force_insert=force_insert,
+            force_update=force_update,
+            using=using,
+            update_fields=update_fields,
+        )

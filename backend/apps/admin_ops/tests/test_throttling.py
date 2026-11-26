@@ -7,6 +7,7 @@ respuestas 409 de negocio TAMBIÉN consumen cuota.
 """
 
 import pytest
+from rest_framework.test import APIClient
 
 from apps.common.tests.throttle_helpers import rates
 from apps.model_registry.models import ModelVersion, VersionStatus
@@ -20,7 +21,7 @@ def _rollback_url(version_id: str) -> str:
     return f"/api/v1/admin/model-versions/{version_id}/rollback"
 
 
-def test_retrain_admin_throttled(admin_client, monkeypatch):
+def test_retrain_admin_throttled(admin_client: APIClient, monkeypatch: pytest.MonkeyPatch) -> None:
     """r1 -> 200 (job creado); r2 -> 409 (candado); r3 -> 429 (cuota agotada).
 
     Con la tarea Celery simulada (sin .delay), el RetrainJob queda PENDING y
@@ -41,7 +42,9 @@ def test_retrain_admin_throttled(admin_client, monkeypatch):
     assert r3.status_code == 429
 
 
-def test_retrain_throttled_no_crea_job(admin_client, monkeypatch):
+def test_retrain_throttled_no_crea_job(
+    admin_client: APIClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """El 429 no crea RetrainJob (el throttle corre antes del handler)."""
     from apps.admin_ops.models import RetrainJob
 
@@ -56,7 +59,7 @@ def test_retrain_throttled_no_crea_job(admin_client, monkeypatch):
     assert RetrainJob.objects.count() == 1
 
 
-def test_retrain_examiner_403_antes_de_consumir_cuota(examiner_client):
+def test_retrain_examiner_403_antes_de_consumir_cuota(examiner_client: APIClient) -> None:
     """El 403 de permisos no consume la cuota scoped (permisos > throttle).
 
     En el dispatch de DRF check_permissions corre ANTES de check_throttles:
@@ -70,7 +73,7 @@ def test_retrain_examiner_403_antes_de_consumir_cuota(examiner_client):
     assert r2.status_code == 403
 
 
-def test_rollback_admin_throttled(admin_client):
+def test_rollback_admin_throttled(admin_client: APIClient) -> None:
     """3 rollbacks con límite 2/hour: 200, 200, 429 (sin F1 degradation).
 
     Cada rollback activa una versión SHADOW distinta con métricas idénticas

@@ -1,6 +1,7 @@
 """Fábricas del dominio de exámenes: solicitante, apoderado, examen y productos."""
 
 from datetime import date, timedelta
+from typing import cast
 
 import factory
 from django.utils import timezone
@@ -61,7 +62,12 @@ class ExamFactory(factory.django.DjangoModelFactory):
     assigned_to = None
 
     @factory.post_generation
-    def products(obj: Exam, create: bool, extracted, **kwargs) -> None:  # noqa: FBT001
+    def products(
+        obj: Exam,
+        create: bool,
+        extracted: list[tuple[str, int]] | None,
+        **kwargs: object,
+    ) -> None:  # noqa: FBT001
         """Crea los ExamProduct (lista [(término, clase)] o un producto por defecto)."""
         terms = extracted if extracted is not None else [("Calzado deportivo", 25)]
         for term, niza_class in terms:
@@ -69,7 +75,7 @@ class ExamFactory(factory.django.DjangoModelFactory):
 
     @factory.post_generation
     def representative_power_date(
-        obj: Exam, create: bool, extracted, **kwargs
+        obj: Exam, create: bool, extracted: date | None, **kwargs: object
     ) -> None:  # noqa: FBT001
         """Fija la fecha del poder cuando la llamada la indica (poder inválido)."""
         if extracted is not None and obj.representative is not None:
@@ -77,9 +83,9 @@ class ExamFactory(factory.django.DjangoModelFactory):
             obj.representative.save(update_fields=["power_date"])
 
 
-def build_exam_without_representative(**kwargs):  # type: ignore[no-untyped-def]
+def build_exam_without_representative(**kwargs: object) -> Exam:
     """Atajo de fábrica: examen sin representante (representative_power_date=None)."""
-    exam = ExamFactory(**kwargs)
+    exam = cast(Exam, ExamFactory(**kwargs))
     exam.representative = None
     exam.save(update_fields=["representative", "updated_at"])
     return exam

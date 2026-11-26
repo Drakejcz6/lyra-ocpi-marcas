@@ -1,9 +1,13 @@
 """Pruebas de visibilidad por rol y del detalle completo del examen."""
 
-import pytest
+from typing import cast
 
-from apps.accounts.models import Role
+import pytest
+from rest_framework.test import APIClient
+
+from apps.accounts.models import Role, User
 from apps.accounts.tests.factories import UserFactory
+from apps.exams.models import Exam
 from apps.exams.tests.factories import ExamFactory
 
 pytestmark = pytest.mark.django_db
@@ -32,7 +36,9 @@ DETAIL_KEYS = {
 }
 
 
-def test_examiner_ve_asignados_y_sin_asignar(examiner_client, examiner_user):
+def test_examiner_ve_asignados_y_sin_asignar(
+    examiner_client: APIClient, examiner_user: User
+) -> None:
     """EXAMINER ve SOLO los suyos y los sin asignar (bandeja compartida)."""
     ExamFactory(trademark_name="SIN ASIGNAR", products=[("P", 25)])
     ExamFactory(trademark_name="ASIGNADA A MI", assigned_to=examiner_user, products=[("P", 25)])
@@ -46,11 +52,14 @@ def test_examiner_ve_asignados_y_sin_asignar(examiner_client, examiner_user):
     assert names == {"SIN ASIGNAR", "ASIGNADA A MI"}
 
 
-def test_examiner_no_ve_detalle_de_otros(examiner_client, examiner_user):
+def test_examiner_no_ve_detalle_de_otros(examiner_client: APIClient, examiner_user: User) -> None:
     """GET /exams/{id} de otro examinador -> 404 (no filtración)."""
-    otro = ExamFactory(
-        assigned_to=UserFactory(role=Role.EXAMINER, username="pepe_examinador"),
-        products=[("P", 25)],
+    otro = cast(
+        Exam,
+        ExamFactory(
+            assigned_to=UserFactory(role=Role.EXAMINER, username="pepe_examinador"),
+            products=[("P", 25)],
+        ),
     )
     response = examiner_client.get(f"{EXAMS_URL}/{otro.pk}")
     assert response.status_code == 404
@@ -58,8 +67,8 @@ def test_examiner_no_ve_detalle_de_otros(examiner_client, examiner_user):
 
 
 @pytest.mark.parametrize("client_fixture", ["supervisor_client", "admin_client"])
-def test_supervisor_y_admin_ven_todos(client_fixture, request):
-    client = request.getfixturevalue(client_fixture)
+def test_supervisor_y_admin_ven_todos(client_fixture: str, request: pytest.FixtureRequest) -> None:
+    client: APIClient = request.getfixturevalue(client_fixture)
     ExamFactory(trademark_name="A", products=[("P", 25)])
     ExamFactory(
         trademark_name="B",
@@ -69,7 +78,7 @@ def test_supervisor_y_admin_ven_todos(client_fixture, request):
     assert client.get(EXAMS_URL).json()["count"] == 2
 
 
-def test_detalle_completo(examiner_client, exam):
+def test_detalle_completo(examiner_client: APIClient, exam: Exam) -> None:
     """GET /exams/{id} -> ExamDetail con sign/applicant/representative/products/history."""
     exam.add_status_event("PENDING", actor="sistema", note="Ingreso de solicitud")
     response = examiner_client.get(f"{EXAMS_URL}/{exam.pk}")
@@ -87,6 +96,7 @@ def test_detalle_completo(examiner_client, exam):
     assert body["applicant"]["taxId"].startswith("CU-")  # PII descifrada al vuelo
 
     assert body["representative"] is not None
+    assert exam.representative is not None
     assert set(body["representative"]) == {"name", "documentId", "firm", "powerNumber", "powerDate"}
     assert body["representative"]["powerDate"] == str(exam.representative.power_date)
 
@@ -98,7 +108,7 @@ def test_detalle_completo(examiner_client, exam):
     assert set(body["history"][0]) == {"status", "timestamp", "actor", "note"}
 
 
-def test_detalle_con_representante_nulo(examiner_client):
+def test_detalle_con_representante_nulo(examiner_client: APIClient) -> None:
     """Sin representante el detalle expone representative=null (contrato)."""
     from apps.exams.tests.factories import build_exam_without_representative
 
@@ -109,7 +119,7 @@ def test_detalle_con_representante_nulo(examiner_client):
     assert body["representative"] is None
 
 
-def test_detalle_404_inexistente(examiner_client):
+def test_detalle_404_inexistente(examiner_client: APIClient) -> None:
     import uuid
 
     response = examiner_client.get(f"{EXAMS_URL}/{uuid.uuid4()}")

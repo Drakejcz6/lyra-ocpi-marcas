@@ -55,6 +55,15 @@ contrato se versiona en `openapi.yaml` (`info.version`, APP_VERSION).
 - Tests (3): `test_users_paginated_shape`, `test_users_page_size_respected`
   (25 usuarios, pageSize=10, 404 fuera de rango) y búsqueda con forma estable.
 
+### Calidad
+- mypy limpio en TODO el monorepo (276 archivos, 0 errores; antes 235): se
+  anotaron los tests (convención de fixtures de conftest), se tiparon
+  selectores/servicios que usaban parámetros implícitos y se resolvieron los
+  `no-any-return` de fronteras DRF/cache con variables tipadas o `cast`
+  explícito (sin `Any`). Unico `type: ignore` puntual y documentado: la tupla
+  `permission_classes` de `RefreshView` contra la inferencia `tuple[()]` de
+  `TokenViewBase` (simplejwt). Sin cambios de comportamiento; suite 289 verde.
+
 ## [1.9.0] — 2026-11-25 — Cierre de hallazgos P2 de operación: límites de lote con presupuesto de tiempo, retención de datos y alertas conectadas (tarea de revisión senior)
 
 ### Añadido (P2.4 — límites y timeouts de batch)

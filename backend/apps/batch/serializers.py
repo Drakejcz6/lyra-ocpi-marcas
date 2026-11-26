@@ -73,4 +73,5 @@ class BatchCreatedSerializer(serializers.Serializer):
 
 def serialize_batch(job: BatchJob) -> dict:
     """Helper de conveniencia: BatchStatus serializado para respuestas dict."""
-    return BatchStatusSerializer(job).data
+    data: dict = BatchStatusSerializer(job).data
+    return data

@@ -1,8 +1,11 @@
 """Pruebas del flujo de análisis de IA: POST /analysis, job, idempotencia y tabs."""
 
 import pytest
+from rest_framework.test import APIClient
 
+from apps.accounts.models import User
 from apps.common.jobs import create_job
+from apps.exams.models import Exam
 from apps.exams.tasks import run_analysis
 
 pytestmark = pytest.mark.django_db
@@ -20,7 +23,7 @@ TABS = {
 }
 
 
-def test_post_analysis_devuelve_job_done_inmediato(examiner_client, exam):
+def test_post_analysis_devuelve_job_done_inmediato(examiner_client: APIClient, exam: Exam) -> None:
     """Con Celery EAGER, POST /analysis -> {jobId} y el job ya está DONE."""
     response = examiner_client.post(ANALYSIS_URL.format(exam_id=exam.pk))
     assert response.status_code == 200
@@ -40,7 +43,7 @@ def test_post_analysis_devuelve_job_done_inmediato(examiner_client, exam):
     assert job_body["result"]["aiConfidence"] == exam.ai_confidence
 
 
-def test_analysis_completa_exam(examiner_client, exam):
+def test_analysis_completa_exam(examiner_client: APIClient, exam: Exam) -> None:
     """Tras el análisis: exam AI_COMPLETED con aiConfidence y requiresHumanReview False."""
     examiner_client.post(ANALYSIS_URL.format(exam_id=exam.pk))
     exam.refresh_from_db()
@@ -50,16 +53,19 @@ def test_analysis_completa_exam(examiner_client, exam):
     assert exam.requires_human_review is False  # 'SOL CARIBE' confía >70
 
 
-def test_confidence_baja_marca_revision_humana(examiner_client, low_confidence_exam):
+def test_confidence_baja_marca_revision_humana(
+    examiner_client: APIClient, low_confidence_exam: Exam
+) -> None:
     """Regla 1: confianza <70 => requiresHumanReview=True."""
     response = examiner_client.post(ANALYSIS_URL.format(exam_id=low_confidence_exam.pk))
     assert response.status_code == 200
     low_confidence_exam.refresh_from_db()
+    assert low_confidence_exam.ai_confidence is not None
     assert low_confidence_exam.ai_confidence < 70
     assert low_confidence_exam.requires_human_review is True
 
 
-def test_analisis_es_idempotente(examiner_client, exam):
+def test_analisis_es_idempotente(examiner_client: APIClient, exam: Exam) -> None:
     """Re-ejecutar el análisis sobrescribe resultados sin romper nada."""
     first = examiner_client.post(ANALYSIS_URL.format(exam_id=exam.pk)).json()
     second = examiner_client.post(ANALYSIS_URL.format(exam_id=exam.pk)).json()
@@ -70,7 +76,7 @@ def test_analisis_es_idempotente(examiner_client, exam):
     assert exam.status == "AI_COMPLETED"
 
 
-def test_tabs_404_antes_del_analisis(examiner_client, exam):
+def test_tabs_404_antes_del_analisis(examiner_client: APIClient, exam: Exam) -> None:
     """Sin análisis: niza/distinctiveness/power/pdf -> 404 NOT_FOUND; interferencias []."""
     for tab in ("niza", "distinctiveness", "power", "pdf"):
         response = examiner_client.get(TABS[tab].format(exam_id=exam.pk))
@@ -82,7 +88,7 @@ def test_tabs_404_antes_del_analisis(examiner_client, exam):
     assert interferences.json() == []
 
 
-def test_power_404_formato_contrato(examiner_client, exam):
+def test_power_404_formato_contrato(examiner_client: APIClient, exam: Exam) -> None:
     """GET /documents/power sin análisis -> 404 {code: NOT_FOUND, message}."""
     response = examiner_client.get(TABS["power"].format(exam_id=exam.pk))
     assert response.status_code == 404
@@ -91,7 +97,7 @@ def test_power_404_formato_contrato(examiner_client, exam):
     assert body["code"] == "NOT_FOUND"
 
 
-def test_tabs_disponibles_tras_analisis(examiner_client, analyzed_exam):
+def test_tabs_disponibles_tras_analisis(examiner_client: APIClient, analyzed_exam: Exam) -> None:
     """Tras el análisis las 3 validaciones existen con claves camelCase del contrato."""
     exam_id = analyzed_exam.pk
 
@@ -159,7 +165,7 @@ def test_tabs_disponibles_tras_analisis(examiner_client, analyzed_exam):
     assert power["issues"] == []  # poder válido del fixture `exam`
 
 
-def test_start_analysis_marca_auditoria(exam, examiner_user):
+def test_start_analysis_marca_auditoria(exam: Exam, examiner_user: User) -> None:
     """El servicio start_analysis deja eventos de auditoría (iniciado y completado)."""
     from apps.audit.models import AuditEvent
     from apps.exams.services import start_analysis
@@ -173,7 +179,7 @@ def test_start_analysis_marca_auditoria(exam, examiner_user):
     assert {"ANALYSIS_STARTED", "ANALYSIS_COMPLETED"} <= actions
 
 
-def test_run_analysis_directo(exam):
+def test_run_analysis_directo(exam: Exam) -> None:
     """La tarea directa (sin HTTP) completa el análisis del examen."""
     from apps.audit.models import AuditEvent
 
@@ -183,20 +189,23 @@ def test_run_analysis_directo(exam):
     assert AuditEvent.objects.filter(resource_id=str(exam.pk), action="ANALYSIS_COMPLETED").exists()
 
 
-def test_run_analysis_fallo_revierte_estado(monkeypatch, exam):
+def test_run_analysis_fallo_revierte_estado(monkeypatch: pytest.MonkeyPatch, exam: Exam) -> None:
     """Si el motor falla, el job queda FAILED y el examen vuelve a PENDING."""
     from apps.ai_engine.interfaces import SignContext
     from apps.common.jobs import get_job
     from apps.exams.services import build_engine_context
 
-    def boom(ctx: SignContext):
+    def boom(ctx: SignContext) -> None:
         raise RuntimeError("motor no disponible")
 
     class MotorRoto:
         analyze_interferences = staticmethod(boom)
 
     # Sin reintentos (backoff de Celery): el primer fallo se propaga ya.
-    def _retry_sin_espera(*args, exc=None, **kwargs):
+    def _retry_sin_espera(
+        *args: object, exc: BaseException | None = None, **kwargs: object
+    ) -> None:
+        assert exc is not None
         raise exc
 
     monkeypatch.setattr("apps.exams.tasks.get_ai_engine", lambda: MotorRoto())
@@ -207,6 +216,7 @@ def test_run_analysis_fallo_revierte_estado(monkeypatch, exam):
     exam.refresh_from_db()
     assert exam.status == "PENDING"
     job_state = get_job(job_id)
+    assert job_state is not None
     assert job_state["status"] == "FAILED"
     assert "motor no disponible" in (job_state["error"] or "")
     assert build_engine_context(exam).file_number == exam.file_number

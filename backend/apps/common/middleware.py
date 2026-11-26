@@ -34,10 +34,11 @@ class RequestContextMiddleware:
 
 def get_client_ip(request: HttpRequest) -> str | None:
     """IP real del cliente considerando X-Forwarded-For (nginx en la intranet)."""
-    forwarded = request.META.get("HTTP_X_FORWARDED_FOR", "")
+    forwarded: str = str(request.META.get("HTTP_X_FORWARDED_FOR", ""))
     if forwarded:
         return forwarded.split(",")[0].strip()
-    return request.META.get("REMOTE_ADDR")
+    remote_addr: str | None = request.META.get("REMOTE_ADDR")
+    return remote_addr
 
 
 def get_user_agent(request: HttpRequest) -> str:

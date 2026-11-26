@@ -5,7 +5,7 @@ from django.db.models import QuerySet
 from apps.glossary.models import NizaGlossaryItem, fold_text
 
 
-def search_terms(q: str) -> QuerySet:
+def search_terms(q: str) -> QuerySet[NizaGlossaryItem]:
     """Filtra por el texto denormalizado (term + descripción + sinónimos).
 
     La consulta se plega (sin acentos, minúsculas) para que 'cafe' encuentre

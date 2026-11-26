@@ -7,7 +7,9 @@ acotado a la capa HTTP además del lockout implícito de Argon2.
 
 import pytest
 from freezegun import freeze_time
+from rest_framework.test import APIClient
 
+from apps.accounts.models import User
 from apps.common.tests.throttle_helpers import rates
 
 pytestmark = pytest.mark.django_db
@@ -17,7 +19,7 @@ REFRESH_URL = "/api/v1/auth/refresh"
 
 
 @freeze_time("2026-02-01 10:00:00")
-def test_login_throttled_after_5_attempts(api_client, examiner_user):
+def test_login_throttled_after_5_attempts(api_client: APIClient, examiner_user: User) -> None:
     """El 6.º intento de login en la misma ventana de 1 min -> 429.
 
     Los 5 primeros intentos consumen la cuota (fallan con 401, sin generar
@@ -42,7 +44,9 @@ def test_login_throttled_after_5_attempts(api_client, examiner_user):
 
 
 @freeze_time("2026-02-01 10:30:00")
-def test_login_throttled_por_cliente_no_por_credencial(api_client, examiner_user):
+def test_login_throttled_por_cliente_no_por_credencial(
+    api_client: APIClient, examiner_user: User
+) -> None:
     """La cuota es por cliente: tras agotarla, ni credenciales válidas pasan."""
     examiner_user.set_password("OcpiExamen#2025")
     examiner_user.save(update_fields=["password"])
@@ -63,7 +67,7 @@ def test_login_throttled_por_cliente_no_por_credencial(api_client, examiner_user
     assert validas.status_code == 429
 
 
-def test_refresh_throttled_after_10_attempts(api_client):
+def test_refresh_throttled_after_10_attempts(api_client: APIClient) -> None:
     """El 11.º refresh en la ventana -> 429 (rotación con blacklist no es gratis)."""
     with rates(refresh="10/min"):
         for _ in range(10):

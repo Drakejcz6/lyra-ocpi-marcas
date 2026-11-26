@@ -53,14 +53,15 @@ class TrademarkSignSerializer(serializers.Serializer):
     def get_figurative_url(self, exam: Exam) -> str | None:
         if not exam.sign_image:
             return None
-        url = exam.sign_image.url
+        url: str = exam.sign_image.url
         request = self.context.get("request")
         if request is None:
             return url
         try:
-            return request.build_absolute_uri(url)
+            absolute: str = request.build_absolute_uri(url)
         except ValueError:
             return url
+        return absolute
 
 
 class ExamStatusEventSerializer(serializers.ModelSerializer):
@@ -88,7 +89,10 @@ class ExamSummarySerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Exam
-        fields = (
+        # Anotado como tuple[str, ...] (y no la tupla literal): permite que las
+        # subclases (ExamDetailSerializer.Meta) concatenen campos adicionales
+        # sin chocar con la invarianza de tuplas fijas de mypy.
+        fields: tuple[str, ...] = (
             "id",
             "fileNumber",
             "trademarkName",
@@ -134,4 +138,5 @@ class ExamDetailSerializer(ExamSummarySerializer):
 
     def get_history(self, exam: Exam) -> list[dict]:
         events = exam.status_events.all().order_by("timestamp")
-        return ExamStatusEventSerializer(events, many=True).data
+        history: list[dict] = ExamStatusEventSerializer(events, many=True).data
+        return history

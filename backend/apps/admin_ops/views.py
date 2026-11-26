@@ -2,6 +2,7 @@
 
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
@@ -53,7 +54,7 @@ class RetrainView(APIView):
         parameters=[idempotency_header_parameter(required=False), replay_header_parameter()],
     )
     @idempotent(scope="retrain", required=False)
-    def post(self, request, *args, **kwargs) -> Response:
+    def post(self, request: Request, *args: object, **kwargs: object) -> Response:
         """Crea el job, encola la tarea Celery y devuelve su identificador."""
         reason = str(request.data.get("reason") or "")
         job, lock_token = create_retrain_job("MANUAL", reason)
@@ -67,6 +68,6 @@ class MonitoringView(APIView):
     permission_classes = [IsAuthenticated, IsSupervisorOrAdmin]
 
     @extend_schema(responses=MonitoringMetricsSerializer)
-    def get(self, request, *args, **kwargs) -> Response:
+    def get(self, request: Request, *args: object, **kwargs: object) -> Response:
         """Devuelve las métricas agregadas del sistema (sin paginar)."""
         return Response(build_monitoring_metrics())

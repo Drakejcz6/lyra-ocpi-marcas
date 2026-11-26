@@ -7,8 +7,11 @@ idempotencia; cada POST de estos tests usa una clave nueva (uuid v4).
 import uuid
 
 import pytest
+from rest_framework.test import APIClient
 
+from apps.accounts.models import User
 from apps.audit.models import AuditEvent
+from apps.exams.models import Exam
 from apps.feedback.models import Feedback
 
 pytestmark = pytest.mark.django_db
@@ -22,7 +25,7 @@ def _idem_key() -> str:
     return str(uuid.uuid4())
 
 
-def test_feedback_ok(examiner_client, analyzed_exam):
+def test_feedback_ok(examiner_client: APIClient, analyzed_exam: Exam) -> None:
     """POST /feedback -> {ok:true}; crea feedback con snapshots y auditoría."""
     response = examiner_client.post(
         FEEDBACK_URL.format(exam_id=analyzed_exam.pk),
@@ -47,7 +50,9 @@ def test_feedback_ok(examiner_client, analyzed_exam):
     ).exists()
 
 
-def test_feedback_sin_decision_previa_queda_huerfano(examiner_client, analyzed_exam):
+def test_feedback_sin_decision_previa_queda_huerfano(
+    examiner_client: APIClient, analyzed_exam: Exam
+) -> None:
     """Si el examen no tiene Decision previa, el feedback se guarda sin vínculo."""
     response = examiner_client.post(
         FEEDBACK_URL.format(exam_id=analyzed_exam.pk),
@@ -65,7 +70,9 @@ def test_feedback_sin_decision_previa_queda_huerfano(examiner_client, analyzed_e
     assert feedback.decision is None
 
 
-def test_feedback_vincula_ultima_decision(examiner_client, examiner_user, analyzed_exam):
+def test_feedback_vincula_ultima_decision(
+    examiner_client: APIClient, examiner_user: User, analyzed_exam: Exam
+) -> None:
     """El feedback queda asociado a la decisión más reciente del examen."""
     from apps.decisions.services import submit_decision
 
@@ -91,7 +98,9 @@ def test_feedback_vincula_ultima_decision(examiner_client, examiner_user, analyz
     assert feedback.decision.decision == "CORRECT"
 
 
-def test_feedback_correct_justificacion_corta_400(examiner_client, analyzed_exam):
+def test_feedback_correct_justificacion_corta_400(
+    examiner_client: APIClient, analyzed_exam: Exam
+) -> None:
     """correct/reject exigen justificación >=20 en el feedback también."""
     response = examiner_client.post(
         FEEDBACK_URL.format(exam_id=analyzed_exam.pk),
@@ -103,7 +112,7 @@ def test_feedback_correct_justificacion_corta_400(examiner_client, analyzed_exam
     assert response.json()["code"] == "VALIDATION"
 
 
-def test_count_refleja_pendientes(examiner_client, analyzed_exam):
+def test_count_refleja_pendientes(examiner_client: APIClient, analyzed_exam: Exam) -> None:
     """GET /feedback/count -> {pendingFeedbackCount} con los no consumidos."""
     assert examiner_client.get(FEEDBACK_COUNT_URL.format(exam_id=analyzed_exam.pk)).json() == {
         "pendingFeedbackCount": 0
@@ -124,7 +133,7 @@ def test_count_refleja_pendientes(examiner_client, analyzed_exam):
     }
 
 
-def test_reentrenamiento_auto_100(examiner_client, analyzed_exam):
+def test_reentrenamiento_auto_100(examiner_client: APIClient, analyzed_exam: Exam) -> None:
     """Regla 3: 100 feedback pendientes -> task crea AUTO_100 y retrain EAGER consume."""
     from apps.admin_ops.models import RetrainJob
     from apps.feedback.tasks import check_pending_feedback
@@ -149,6 +158,7 @@ def test_reentrenamiento_auto_100(examiner_client, analyzed_exam):
     assert job.model_version.status == "ACTIVE"
     assert not Feedback.objects.filter(used_in_training=False).exists()
     consumed = Feedback.objects.filter(used_in_training=True).first()
+    assert consumed is not None
     assert str(consumed.training_batch_id) == str(job.pk)
 
     # Idempotencia: volver a llamar no crea un segundo job AUTO_100
@@ -156,7 +166,9 @@ def test_reentrenamiento_auto_100(examiner_client, analyzed_exam):
     assert RetrainJob.objects.filter(trigger="AUTO_100").count() == 1
 
 
-def test_retrain_model_tarea_directa_idempotente(examiner_client, analyzed_exam):
+def test_retrain_model_tarea_directa_idempotente(
+    examiner_client: APIClient, analyzed_exam: Exam
+) -> None:
     """Llamar retrain_model 2x sobre el mismo job no duplica versiones ACTIVE."""
     from apps.admin_ops.models import RetrainJob
     from apps.admin_ops.tasks import retrain_model

@@ -10,6 +10,7 @@ import uuid
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
+from rest_framework.test import APIClient
 
 pytestmark = pytest.mark.django_db
 
@@ -27,7 +28,7 @@ def _key() -> str:
     return str(uuid.uuid4())
 
 
-def test_upload_pdf_valid(examiner_client):
+def test_upload_pdf_valid(examiner_client: APIClient) -> None:
     """PDF real por multipart -> 201 {batchId}; el lote se procesa completo."""
     response = examiner_client.post(
         BATCH_URL,
@@ -43,7 +44,7 @@ def test_upload_pdf_valid(examiner_client):
     assert status.json()["items"][0]["status"] == "DONE"
 
 
-def test_upload_exe_disguised_as_pdf_rejected(examiner_client):
+def test_upload_exe_disguised_as_pdf_rejected(examiner_client: APIClient) -> None:
     """Ejecutable Windows rotulado application/pdf -> 400 INVALID_FILE_TYPE.
 
     El Content-Type es auto-declarado: la defensa real es el magic bytes
@@ -65,7 +66,7 @@ def test_upload_exe_disguised_as_pdf_rejected(examiner_client):
     assert BatchJob.objects.count() == 0
 
 
-def test_upload_oversize_rejected(examiner_client):
+def test_upload_oversize_rejected(examiner_client: APIClient) -> None:
     """Archivo sobre UPLOAD_MAX_MB (override a 1 MB) -> 400 VALIDATION."""
     grande = _MIN_PDF + b"\n%" * (1024 * 1024 + 64)
     with override_settings(UPLOAD_MAX_MB=1):
@@ -81,7 +82,7 @@ def test_upload_oversize_rejected(examiner_client):
     assert "1 MB" in body["message"]
 
 
-def test_upload_corrupt_pdf_rejected(examiner_client):
+def test_upload_corrupt_pdf_rejected(examiner_client: APIClient) -> None:
     """Binario corrupto con nombre .pdf (sin firma %PDF-) -> 400 INVALID_FILE_TYPE."""
     corrupto = bytes(range(256)) * 4
     response = examiner_client.post(
@@ -98,7 +99,7 @@ def test_upload_corrupt_pdf_rejected(examiner_client):
     assert BatchJob.objects.count() == 0
 
 
-def test_upload_png_renombrado_a_pdf_rejected(examiner_client):
+def test_upload_png_renombrado_a_pdf_rejected(examiner_client: APIClient) -> None:
     """PNG (contenido permitido) con extensión .pdf: incoherencia -> rechazo."""
     response = examiner_client.post(
         BATCH_URL,
@@ -111,7 +112,7 @@ def test_upload_png_renombrado_a_pdf_rejected(examiner_client):
     assert "extensión" in response.json()["message"]
 
 
-def test_upload_json_con_nombres_no_aplica_magic_bytes(examiner_client):
+def test_upload_json_con_nombres_no_aplica_magic_bytes(examiner_client: APIClient) -> None:
     """La vía JSON {files: [names]} (pipeline stub) conserva su semántica.
 
     No transporta bytes: solo aplica la lista blanca de extensiones. Este

@@ -78,4 +78,5 @@ def update_job(
 
 def get_job(job_id: str) -> dict | None:
     """Lee el estado actual del job o None si expiró/no existe."""
-    return cache.get(_key(job_id))
+    cached: dict | None = cache.get(_key(job_id))
+    return cached

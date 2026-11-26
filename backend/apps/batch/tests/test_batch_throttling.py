@@ -9,6 +9,7 @@ ver apps/common/tests/test_throttling.py).
 import uuid
 
 import pytest
+from rest_framework.test import APIClient
 
 from apps.common.tests.throttle_helpers import rates
 
@@ -21,7 +22,7 @@ def _idem_key() -> str:
     return str(uuid.uuid4())
 
 
-def test_batch_throttled(examiner_client):
+def test_batch_throttled(examiner_client: APIClient) -> None:
     """El 6.º POST /batch en la misma hora -> 429 Throttled del contrato."""
     with rates(batch="5/hour"):
         for i in range(5):
@@ -46,7 +47,7 @@ def test_batch_throttled(examiner_client):
     assert examiner_client.get(BATCH_URL).json() != []
 
 
-def test_batch_throttled_no_repite_procesamiento(examiner_client):
+def test_batch_throttled_no_repite_procesamiento(examiner_client: APIClient) -> None:
     """El 429 no crea BatchJob: el conteo de lotes no cambia tras el rechazo."""
     from apps.batch.models import BatchJob
 

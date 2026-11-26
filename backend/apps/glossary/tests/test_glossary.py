@@ -1,6 +1,7 @@
 """Pruebas del glosario de Niza: búsqueda por término/sinónimo y límite 50."""
 
 import pytest
+from rest_framework.test import APIClient
 
 from apps.glossary.models import NizaGlossaryItem
 
@@ -31,7 +32,7 @@ def _seed_glossary() -> None:
         )
 
 
-def test_busqueda_por_termino(examiner_client):
+def test_busqueda_por_termino(examiner_client: APIClient) -> None:
     """q=caf devuelve el término 'Café' (icontains)."""
     _seed_glossary()
     results = examiner_client.get(GLOSSARY_URL, {"q": "caf"}).json()
@@ -40,7 +41,7 @@ def test_busqueda_por_termino(examiner_client):
     assert results[0]["nizaClass"] == 30
 
 
-def test_busqueda_por_sinonimo(examiner_client):
+def test_busqueda_por_sinonimo(examiner_client: APIClient) -> None:
     """La búsqueda cubre sinónimos denormalizados en search_text."""
     _seed_glossary()
     results = examiner_client.get(GLOSSARY_URL, {"q": "insurance"}).json()
@@ -50,7 +51,7 @@ def test_busqueda_por_sinonimo(examiner_client):
     assert [item["term"] for item in results] == ["Camiseta"]
 
 
-def test_busqueda_insensible_acentos_es_sencilla(examiner_client):
+def test_busqueda_insensible_acentos_es_sencilla(examiner_client: APIClient) -> None:
     """Búsqueda básica (icontains): 'ron' encuentra Ron; sin q devuelve todos."""
     _seed_glossary()
     results = examiner_client.get(GLOSSARY_URL, {"q": "ron"}).json()
@@ -60,7 +61,7 @@ def test_busqueda_insensible_acentos_es_sencilla(examiner_client):
     assert len(todas) == 10
 
 
-def test_limite_50_resultados(examiner_client):
+def test_limite_50_resultados(examiner_client: APIClient) -> None:
     """El endpoint limita a 50 ítems aunque haya más coincidencias."""
     for i in range(60):
         NizaGlossaryItem.objects.create(niza_class=25, term=f"Término {i:03d}")
@@ -69,13 +70,13 @@ def test_limite_50_resultados(examiner_client):
     assert len(response.json()) == 50
 
 
-def test_sin_resultados_devuelve_lista_vacia(examiner_client):
+def test_sin_resultados_devuelve_lista_vacia(examiner_client: APIClient) -> None:
     _seed_glossary()
     results = examiner_client.get(GLOSSARY_URL, {"q": "xyzque-no-existe"}).json()
     assert results == []
 
 
-def test_search_text_recalculado_al_guardar():
+def test_search_text_recalculado_al_guardar() -> None:
     """El campo denormalizado incluye término + descripción + sinónimos."""
     item = NizaGlossaryItem.objects.create(
         niza_class=33, term="Vino", class_description="Bebidas fermentadas", synonyms=["wine"]

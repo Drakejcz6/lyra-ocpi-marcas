@@ -63,8 +63,11 @@ class PowerValidationSerializer(serializers.ModelSerializer):
         if not obj.document:
             return ""
         try:
-            url: str | None = obj.document.url
+            url: str = obj.document.url
         except (ValueError, AttributeError):
             return ""
         request = self.context.get("request")
-        return request.build_absolute_uri(url) if request is not None else url
+        if request is None:
+            return url
+        absolute: str = request.build_absolute_uri(url)
+        return absolute

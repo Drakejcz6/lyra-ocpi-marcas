@@ -81,8 +81,12 @@ class LoginView(APIView):
 class RefreshView(TokenRefreshView):
     """POST /api/v1/auth/refresh {refresh} -> {access} (con rotación y blacklist)."""
 
-    permission_classes = [AllowAny]
-    authentication_classes: list = []
+    # TokenViewBase (simplejwt) infiere `permission_classes = ()` -> tuple[()];
+    # la invarianza de mypy rechaza la tupla no vacía del hijo (limitación
+    # conocida del ecosistema simplejwt/django-stubs; en runtime DRF acepta
+    # cualquier secuencia).
+    permission_classes = (AllowAny,)  # type: ignore[assignment]
+    authentication_classes = ()
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "refresh"
 

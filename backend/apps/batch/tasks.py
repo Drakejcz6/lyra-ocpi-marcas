@@ -22,6 +22,7 @@ Concurrencia e idempotencia (se conservan las garantías previas):
 import logging
 from dataclasses import asdict
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
 from celery import Task, shared_task
 from celery.exceptions import SoftTimeLimitExceeded
@@ -32,6 +33,10 @@ from django.utils import timezone
 from apps.batch.models import BatchItemState, BatchJob, BatchState
 from apps.batch.services import purge_old_batch_results
 from apps.common.jobs import create_job
+
+if TYPE_CHECKING:  # pragma: no cover
+    from apps.exams.models import Applicant as ExamApplicant
+    from apps.exams.models import Exam
 
 logger = logging.getLogger("ocpi.batch")
 
@@ -45,21 +50,23 @@ _TIMEOUT_ITEM_ERROR = "Tiempo límite del lote excedido; archivo no procesado (B
 _TIMEOUT_FILE_ERROR = "Tiempo límite excedido procesando el archivo (BATCH_FILE_TIMEOUT)."
 
 
-def _resolve_applicant():
+def _resolve_applicant() -> "ExamApplicant":
     """Obtiene o crea el Applicant genérico para solicitudes de lote.
 
     Las apps de dominio se desarrollan en paralelo: se intenta primero el
     módulo de marcas y se cae al de exámenes si el modelo vive allí.
     """
     try:
-        from apps.trademarks.models import Applicant  # type: ignore[no-redef]
+        from apps.trademarks.models import Applicant  # type: ignore[attr-defined,no-redef]
     except ImportError:  # pragma: no cover - depende del agente de exámenes
         from apps.exams.models import Applicant  # type: ignore[no-redef]
     applicant, _ = Applicant.objects.get_or_create(name="Solicitante de lote")
-    return applicant
+    # El fallback dinámico (trademarks -> exams) deja el símbolo como Any para
+    # mypy: se explicita el tipo de dominio real (exams.Applicant).
+    return cast("ExamApplicant", applicant)
 
 
-def _create_exam_for_item(*, job: BatchJob, batch_id: str, idx: int, file_name: str):
+def _create_exam_for_item(*, job: BatchJob, batch_id: str, idx: int, file_name: str) -> "Exam":
     """Crea el Exam en estado PENDING para un ítem del lote."""
     from apps.exams.models import Exam  # import diferido (agente 2-a)
 
@@ -97,7 +104,7 @@ def _claim_batch(batch_id: str) -> tuple[BatchJob, bool]:
 def _find_item(job: BatchJob, item_id: str) -> dict | None:
     """Localiza el dict del ítem dentro del JSONField `results` (o None)."""
     for item in job.results:
-        if item.get("id") == item_id:
+        if isinstance(item, dict) and item.get("id") == item_id:
             return item
     return None
 

@@ -2,10 +2,12 @@
 
 import os
 
+from django.db.models import QuerySet
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import generics
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -67,7 +69,7 @@ class BatchUploadView(APIView):
         parameters=[idempotency_header_parameter(required=True), replay_header_parameter()],
     )
     @idempotent(scope="batch", required=True)
-    def post(self, request, *args, **kwargs) -> Response:
+    def post(self, request: Request, *args: object, **kwargs: object) -> Response:
         """Valida formato/magic bytes y cantidad, crea el lote y lo encola."""
         uploaded = request.FILES.getlist("files")
         if uploaded:
@@ -109,7 +111,7 @@ class BatchStatusView(APIView):
     permission_classes = [IsAuthenticated, IsExaminerOrAbove]
 
     @extend_schema(responses=BatchStatusSerializer)
-    def get(self, request, *args, **kwargs) -> Response:
+    def get(self, request: Request, *args: object, **kwargs: object) -> Response:
         """Devuelve el estado completo del lote solicitado."""
         job: BatchJob = get_object_or_404(BatchJob, pk=kwargs["batch_id"])
         return Response(BatchStatusSerializer(job).data)
@@ -122,7 +124,7 @@ class BatchListView(generics.ListAPIView):
     pagination_class = None
     serializer_class = BatchStatusSerializer
 
-    def get_queryset(self):
+    def get_queryset(self) -> QuerySet[BatchJob]:
         """Todos los lotes, del más reciente al más antiguo."""
         return BatchJob.objects.all().order_by("-created_at")
 
@@ -165,7 +167,7 @@ class BatchCollectionView(BatchUploadView):
         parameters=[idempotency_header_parameter(required=True), replay_header_parameter()],
         operation_id="batch_upload",
     )
-    def post(self, request, *args, **kwargs) -> Response:
+    def post(self, request: Request, *args: object, **kwargs: object) -> Response:
         """Delega en BatchUploadView (POST crea el lote)."""
         return BatchUploadView.post(self, request, *args, **kwargs)
 
@@ -174,7 +176,7 @@ class BatchCollectionView(BatchUploadView):
         responses=BatchStatusSerializer(many=True),
         operation_id="batch_list",
     )
-    def get(self, request, *args, **kwargs) -> Response:
+    def get(self, request: Request, *args: object, **kwargs: object) -> Response:
         """Delega el listado de lotes."""
         view = BatchListView()
         view.setup(request, *args, **kwargs)

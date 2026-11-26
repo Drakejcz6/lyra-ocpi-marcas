@@ -13,6 +13,7 @@ import pytest
 from django.db import OperationalError
 from django.test import override_settings
 from redis.exceptions import ConnectionError as RedisConnectionError
+from rest_framework.test import APIClient
 
 pytestmark = pytest.mark.django_db
 
@@ -28,7 +29,7 @@ TOKEN_HEADER = "X-Internal-Health-Token"
 
 
 class _ExplodingCursor:
-    def __enter__(self):  # type: ignore[no-untyped-def]
+    def __enter__(self) -> "_ExplodingCursor":
         return self
 
     def __exit__(self, *args: Any) -> None:
@@ -39,7 +40,7 @@ class _ExplodingCursor:
 
 
 class _ExplodingConnection:
-    def cursor(self):  # type: ignore[no-untyped-def]
+    def cursor(self) -> _ExplodingCursor:
         return _ExplodingCursor()
 
 
@@ -91,7 +92,7 @@ def _patch_celery(monkeypatch: pytest.MonkeyPatch, *, pong: bool) -> None:
 # ------------------------------------------------------- shallow /health --
 
 
-def test_health_shallow_siempre_200(api_client):
+def test_health_shallow_siempre_200(api_client: APIClient) -> None:
     """GET /health sigue siendo la sonda shallow (proceso vivo => 200)."""
     response = api_client.get(HEALTH_URL)
     assert response.status_code == 200
@@ -101,7 +102,7 @@ def test_health_shallow_siempre_200(api_client):
 # ------------------------------------------------------------- /health/db --
 
 
-def test_health_db_ok(api_client):
+def test_health_db_ok(api_client: APIClient) -> None:
     """SELECT 1 contra la BD de pruebas -> 200 con latencia en ms."""
     response = api_client.get(HEALTH_DB_URL)
     assert response.status_code == 200
@@ -111,7 +112,7 @@ def test_health_db_ok(api_client):
     assert body["latencyMs"] is not None and body["latencyMs"] >= 0
 
 
-def test_health_db_down(api_client, monkeypatch):
+def test_health_db_down(api_client: APIClient, monkeypatch: pytest.MonkeyPatch) -> None:
     """BD inalcanzable -> 503 con detalle del fallo (sin stacktrace)."""
     _patch_db_down(monkeypatch)
     response = api_client.get(HEALTH_DB_URL)
@@ -125,7 +126,7 @@ def test_health_db_down(api_client, monkeypatch):
 # ---------------------------------------------------------- /health/redis --
 
 
-def test_health_redis_ok(api_client, monkeypatch):
+def test_health_redis_ok(api_client: APIClient, monkeypatch: pytest.MonkeyPatch) -> None:
     """PING con PONG -> 200 (REDIS_URL simulada vía doble del cliente)."""
     _patch_redis_ok(monkeypatch)
     with override_settings(REDIS_URL="redis://localhost:6399/0"):
@@ -137,7 +138,7 @@ def test_health_redis_ok(api_client, monkeypatch):
     assert body["latencyMs"] is not None
 
 
-def test_health_redis_down(api_client, monkeypatch):
+def test_health_redis_down(api_client: APIClient, monkeypatch: pytest.MonkeyPatch) -> None:
     """Redis inalcanzable -> 503 con el motivo."""
     _patch_redis_down(monkeypatch)
     with override_settings(REDIS_URL="redis://localhost:6399/0"):
@@ -148,7 +149,7 @@ def test_health_redis_down(api_client, monkeypatch):
     assert "refused" in body["detail"]
 
 
-def test_health_redis_no_configurado_down(api_client):
+def test_health_redis_no_configurado_down(api_client: APIClient) -> None:
     """Sin REDIS_URL (dev sin Redis) -> 503 declarativo, nunca falso positivo."""
     response = api_client.get(HEALTH_REDIS_URL)
     assert response.status_code == 503
@@ -160,7 +161,9 @@ def test_health_redis_no_configurado_down(api_client):
 # --------------------------------------------------------- /health/celery --
 
 
-def test_health_celery_ok_con_workers(api_client, monkeypatch):
+def test_health_celery_ok_con_workers(
+    api_client: APIClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """inspect().ping() con un worker vivo -> 200 y el nombre del worker."""
     _patch_celery(monkeypatch, pong=True)
     with override_settings(CELERY_TASK_ALWAYS_EAGER=False):
@@ -171,7 +174,9 @@ def test_health_celery_ok_con_workers(api_client, monkeypatch):
     assert "celery@worker1" in body["detail"]
 
 
-def test_health_celery_down_sin_workers(api_client, monkeypatch):
+def test_health_celery_down_sin_workers(
+    api_client: APIClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Sin respuesta de workers (timeout 2 s) -> 503."""
     _patch_celery(monkeypatch, pong=False)
     with override_settings(CELERY_TASK_ALWAYS_EAGER=False):
@@ -182,7 +187,7 @@ def test_health_celery_down_sin_workers(api_client, monkeypatch):
     assert "worker" in body["detail"]
 
 
-def test_health_celery_modo_eager_ok(api_client):
+def test_health_celery_modo_eager_ok(api_client: APIClient) -> None:
     """Con tareas EAGER (dev sin worker) la sonda es ok con detalle explícito."""
     response = api_client.get(HEALTH_CELERY_URL)
     assert response.status_code == 200
@@ -192,7 +197,9 @@ def test_health_celery_modo_eager_ok(api_client):
 # ---------------------------------------------------------- /health/full --
 
 
-def test_health_full_aggregates_ok_para_admin(admin_client, monkeypatch):
+def test_health_full_aggregates_ok_para_admin(
+    admin_client: APIClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """ADMIN autenticado: 200 con los 3 componentes ok (redis simulado)."""
     _patch_redis_ok(monkeypatch)
     with override_settings(REDIS_URL="redis://localhost:6399/0"):
@@ -207,7 +214,9 @@ def test_health_full_aggregates_ok_para_admin(admin_client, monkeypatch):
     assert all(c["status"] == "ok" for c in body["components"])
 
 
-def test_health_full_aggregates_db_down(admin_client, monkeypatch):
+def test_health_full_aggregates_db_down(
+    admin_client: APIClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """BD caída -> 503 con status global down y el detalle por componente."""
     _patch_redis_ok(monkeypatch)
     _patch_db_down(monkeypatch)
@@ -223,7 +232,7 @@ def test_health_full_aggregates_db_down(admin_client, monkeypatch):
     assert by_name["celery"]["status"] == "ok"
 
 
-def test_health_full_redis_no_configurado_degrada(admin_client):
+def test_health_full_redis_no_configurado_degrada(admin_client: APIClient) -> None:
     """Sin REDIS_URL en el entorno de pruebas: el agregado es 503 honesto."""
     response = admin_client.get(HEALTH_FULL_URL)
     assert response.status_code == 503
@@ -236,25 +245,27 @@ def test_health_full_redis_no_configurado_degrada(admin_client):
 # --------------------------------------------- autorización de /health/full --
 
 
-def test_health_full_anonimo_401(api_client):
+def test_health_full_anonimo_401(api_client: APIClient) -> None:
     response = api_client.get(HEALTH_FULL_URL)
     assert response.status_code == 401
     assert response.json()["code"] == "UNAUTHORIZED"
 
 
-def test_health_full_examiner_403(examiner_client):
+def test_health_full_examiner_403(examiner_client: APIClient) -> None:
     response = examiner_client.get(HEALTH_FULL_URL)
     assert response.status_code == 403
     assert response.json()["code"] == "FORBIDDEN"
 
 
-def test_health_full_supervisor_403(supervisor_client):
+def test_health_full_supervisor_403(supervisor_client: APIClient) -> None:
     response = supervisor_client.get(HEALTH_FULL_URL)
     assert response.status_code == 403
 
 
 @override_settings(HEALTH_INTERNAL_TOKEN="secreto-interno-ocpi")
-def test_health_full_token_interno_valido_200(api_client, monkeypatch):
+def test_health_full_token_interno_valido_200(
+    api_client: APIClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Nodo de monitoreo con el token compartido de nginx -> 200 sin JWT."""
     _patch_redis_ok(monkeypatch)
     with override_settings(REDIS_URL="redis://localhost:6399/0"):
@@ -264,6 +275,6 @@ def test_health_full_token_interno_valido_200(api_client, monkeypatch):
 
 
 @override_settings(HEALTH_INTERNAL_TOKEN="secreto-interno-ocpi")
-def test_health_full_token_interno_invalido_401(api_client):
+def test_health_full_token_interno_invalido_401(api_client: APIClient) -> None:
     response = api_client.get(HEALTH_FULL_URL, headers={TOKEN_HEADER: "otro-token"})
     assert response.status_code == 401

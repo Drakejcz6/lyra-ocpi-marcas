@@ -60,7 +60,7 @@ def _require_complete_analysis(exam: Exam) -> "PowerValidation":
                 "ANALYSIS_INCOMPLETE",
             )
     power_model = apps.get_model("documents", "PowerValidation")
-    power = power_model.objects.filter(exam=exam).order_by("-id").first()
+    power: PowerValidation | None = power_model.objects.filter(exam=exam).order_by("-id").first()
     if power is None:
         raise business_conflict(
             "El análisis de IA no está completo. Ejecute el análisis antes de decidir.",
