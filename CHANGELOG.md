@@ -4,6 +4,37 @@ Formato: [Hallazgo/épica] — fecha (ISO-8601). Convención: los tipos del
 contrato se versionan desde `backend/openapi.yaml` (fuente de verdad) y se
 regeneran en `src/shared/types/generated.ts`.
 
+## [1.2.1] — Anexo metodológico del benchmark empírico (documentación + scripts)
+
+### Añadido (carpeta `docs/benchmark/`, sin cambios en el comportamiento de la app)
+- `ANEXO_METODOLOGICO.md`: diseño experimental dentro-sujeto pareado con
+  justificación literaria y cálculo de potencia verificado numéricamente
+  (naive 96.8% vs 25-40% real tras corrección por agrupamiento ICC=0.2-0.3 →
+  declaración explícita de estudio piloto con enfoque de estimación),
+  selección estratificada por clase Niza × tipo de signo con aleatorización
+  mecánica (semilla fija) y gold standard sellado (κ de Cohen ≥ 0.8),
+  protocolo de 3 sesiones/examinador con contrabalanceo 2 AB + 1 BA, lavado
+  ≥ 22 h, ITT/PP, checklist de validez (interna/externa/constructo/
+  conclusión), riesgos con plan B y cronograma de 1 semana.
+- `benchmark_analysis.py`: análisis ejecutable de punta a punta (carga con
+  validación de esquema, descriptivos con IC de Wilson, Shapiro-Wilk sobre
+  diferencias, t pareada/Wilcoxon con d_z bootstrap, McNemar exacto con g de
+  Cohen, κ de Fleiss con IC bootstrap, aceptación IA + sobrediencia, matriz
+  de confusión desduplicada por expediente, SUS (Bangor 2008), NASA-TLX
+  abreviado, sensibilidad excluyendo al examinador menos experimentado,
+  tabla de potencia) que exporta 13 tablas CSV+Markdown, 5 figuras PNG
+  300 dpi y un informe resumen; `--gold` valida el gold standard el Día 1.
+- CSVs de ejemplo ejecutables (`datos_ejemplo.csv` 36 mediciones,
+  `sus_ejemplo.csv`, `tlx_ejemplo.csv`, `gold_ejemplo.csv`) y carpeta
+  `resultados_demo/` con la evidencia de la corrida validada.
+- `plantillas_capitulo.md`: tablas 1-8 en formato APA 7 listas para pegar,
+  captions de las 5 figuras y esqueleto del capítulo con narrativa
+  condicional (qué escribir según el IC), limitaciones obligatorias y
+  checklist de integridad.
+- `consentimiento_informado.md` (con cuestionario de caracterización) y
+  `guion_examinador.md` (instrucciones literales neutrales, hoja de tiempos
+  de control, hoja de respuesta, hoja de incidentes, debriefing).
+
 ## [1.2.0] — Suite de tests frontend (Vitest + RTL + jest-axe)
 
 ### Añadido (infraestructura y 134 tests)

@@ -1,0 +1,7 @@
+examinador,condicion,exigencia_mental,exigencia_temporal,esfuerzo,frustracion
+E1,control,65,70,60,55
+E1,tratamiento,40,35,35,20
+E2,control,70,75,65,60
+E2,tratamiento,45,40,40,25
+E3,control,80,80,75,70
+E3,tratamiento,55,50,50,35

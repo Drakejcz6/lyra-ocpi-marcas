@@ -1,0 +1,2 @@
+n_items,acuerdo_observado,acuerdo_esperado,kappa_cohen,desacuerdos,supera_umbral,accion
+6,1.0,1.0,1.0,0,True,proceder: gold standard confiable
