@@ -3,8 +3,9 @@
 Este archivo es el **indice de versiones** del monorepo. No duplica el detalle:
 cada subproyecto mantiene su propio CHANGELOG con las entradas completas.
 
-- Backend: [`backend/CHANGELOG.md`](backend/CHANGELOG.md) (fuente de verdad del
-  contrato: `backend/openapi.yaml`, `info.version` = `APP_VERSION`)
+- Backend: [`backend/CHANGELOG.md`](backend/CHANGELOG.md) (la versión de
+  release la fija `APP_VERSION` en el entorno; la línea `version:` de
+  `backend/openapi.yaml` es snapshot — ver `apps/common/tests/test_openapi_sync.py`)
 - Frontend: [`frontend/CHANGELOG.md`](frontend/CHANGELOG.md) (convencion: los
   tipos del contrato se versionan desde `backend/openapi.yaml` y se regeneran
   en `frontend/src/shared/types/generated.ts`)

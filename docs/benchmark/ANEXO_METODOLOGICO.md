@@ -3,7 +3,7 @@
 **Tesis:** "Modelo de IA con Aprendizaje Activo para Automatizar el Examen de las Marcas" — OCPI, La Habana.
 **Documento:** andamiaje completo para ejecutar el benchmark con 3 examinadores en 1 semana calendario y redactar el capítulo de Evaluación de Resultados. Autocontenido: diseño experimental, protocolo, análisis estadístico, scripts, plantillas, checklist de validez, riesgos y cronograma.
 
-> **Cómo usar este anexo:** leer §1 y §2 antes del Día 1; firmar consentimientos con la plantilla de `consentimiento_informado.md`; ejecutar con `guion_examinador.md` en mano; analizar con `benchmark_analysis.py` (§4); pegar resultados en las plantillas de `plantillas_capitulo.md`. Nada de lo aquí definido debe cambiarse una vez iniciado el Día 2 (pre-registro práctico: cualquier desviación se documenta en la hoja de incidentes).
+> **Cómo usar este anexo:** leer §1 y §2 antes del Día 1; firmar consentimientos con la plantilla de `consentimiento_informado.md`; ejecutar con `guion_examinador.md` en mano; analizar con `scripts/benchmark_analysis.py` (§4); pegar resultados en las plantillas de `plantillas_capitulo.md`. Nada de lo aquí definido debe cambiarse una vez iniciado el Día 2 (pre-registro práctico: cualquier desviación se documenta en la hoja de incidentes).
 
 ---
 

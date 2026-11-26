@@ -103,8 +103,11 @@ bun run test:coverage     # con umbrales de cobertura del dominio
 ## 5. CHANGELOG y versiones
 
 - Todo cambio visible actualiza el CHANGELOG del subproyecto correspondiente
-  (`backend/CHANGELOG.md`, `frontend/CHANGELOG.md`) y, si cambia la versión,
-  `backend/openapi.yaml#info.version` + `VERSION` raíz + `CITATION.cff`.
+  (`backend/CHANGELOG.md`, `frontend/CHANGELOG.md`) y, si cambia la versión
+  de entrega, `VERSION` raíz + `CITATION.cff` (+ `APP_VERSION` del entorno y
+  `openapi.yaml#info.version` SOLO si cambia la versión del CONTRATO, según
+  la convención de `backend/CHANGELOG.md` y el meta-test
+  `test_openapi_sync.py`).
 - Formato Keep a Changelog: `Añadido / Cambiado / Corregido / Eliminado /
   Seguridad`, entradas datadas (ISO-8601).
 

@@ -67,5 +67,5 @@ jobs:
             ### Contenido
             - Backend Django/DRF (18 apps) + frontend Next.js/React
             - Documentación completa de la tesis (`docs/`)
-            - Benchmark empírico: protocolo + `benchmark_analysis.py`
+            - Benchmark empírico: protocolo + `scripts/benchmark_analysis.py`
             - Scripts de verificación y empaquetado

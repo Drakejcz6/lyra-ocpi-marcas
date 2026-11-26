@@ -46,8 +46,9 @@ ocpi-marcas-tesis/
 │   ├── uv.lock                # lockfile de uv (reproducible)
 │   ├── conftest.py            # fixtures pytest globales
 │   ├── openapi.yaml           # CONTRATO API 3.1 — fuente de verdad
-│   ├── openapi.json           # espejo JSON del contrato
-│   ├── .env.example
+│   ├── openapi.json           # espejo JSON del contrato (regenerable con spectacular; verificar formato)
+│   ├── .env.example           # plantilla de variables (SECRET_KEY, DATABASE_URL, APP_VERSION...)
+│   ├── .dockerignore
 │   ├── docker-compose.yml     # API + PostgreSQL 16 + Redis + nginx
 │   ├── Dockerfile + docker/   # imagen y entrypoint
 │   ├── nginx/default.conf
@@ -170,5 +171,8 @@ ocpi-marcas-tesis/
   figuras y tablas.
 - **Secretos**: nunca en el repo (`.env` ignorado; `.env.example` como
   plantilla). Ver `SECURITY.md`.
-- **Versiones**: `VERSION` raíz = `backend/openapi.yaml#info.version` =
-  tag de GitHub (`v1.10.0`). El frontend se alinea vía `ci-contract.yml`.
+- **Versiones**: `VERSION` raíz (y el tag `v{VERSION}` de GitHub) gobiernan
+  la versión del monorepo y del paquete de entrega. La versión que reporta
+  la API la fija `APP_VERSION` (entorno, default en `backend/config/settings/base.py`);
+  la línea `version:` de `openapi.yaml` es un snapshot que el meta-test
+  `test_openapi_sync.py` normaliza. El frontend se alinea vía `ci-contract.yml`.
