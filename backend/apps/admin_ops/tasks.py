@@ -13,6 +13,7 @@ import re
 import uuid
 
 from celery import Task, shared_task
+from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
@@ -136,12 +137,14 @@ def _run_retrain(job: RetrainJob, retrain_id: str, trigger: str) -> None:
 
     update_job(str(job.pk), status="RUNNING", progress=40, stage="Entrenando (simulado)")
     version = _next_free_version_string(active.version if active else None)
+    # Hallazgo P2.8: el peso negativo se reporta desde settings (no 3x fijo).
+    negative_weight = float(settings.AI_FEEDBACK_NEGATIVE_WEIGHT)
     model_version = ModelVersion.objects.create(
         version=version,
         trained_by=None,  # el job no guarda usuario: entrenamiento del sistema
         notes=(
             f"Entrenamiento {trigger.lower()} con {feedback_pending} muestras de "
-            "feedback (peso 3x para CORRECT/REJECT)."
+            f"feedback (peso {negative_weight:g}x para CORRECT/REJECT)."
         ),
         status=VersionStatus.SHADOW,
         metrics=metrics,

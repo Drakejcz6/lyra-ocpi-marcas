@@ -193,8 +193,32 @@ def test_draft_dictamen_approve_todo_ok():
 
 
 def test_sampling_weight_feedback_negativo_pesa_3x():
-    """Regla 8: correct/reject pesan 3x frente a accept en aprendizaje activo."""
-    assert StubAIEngine.sampling_weight("accept") == 1
-    assert StubAIEngine.sampling_weight("correct") == 3
-    assert StubAIEngine.sampling_weight("reject") == 3
-    assert StubAIEngine.sampling_weight("otro") == 1
+    """Regla 8 con los defaults de settings: correct/reject pesan 3x vs accept."""
+    from django.conf import settings
+
+    assert StubAIEngine.sampling_weight("accept") == settings.AI_FEEDBACK_POSITIVE_WEIGHT
+    assert StubAIEngine.sampling_weight("correct") == settings.AI_FEEDBACK_NEGATIVE_WEIGHT
+    assert StubAIEngine.sampling_weight("reject") == settings.AI_FEEDBACK_NEGATIVE_WEIGHT
+    assert StubAIEngine.sampling_weight("otro") == settings.AI_FEEDBACK_POSITIVE_WEIGHT
+    # Con los valores por defecto del proyecto: negativo 3x sobre positivo 1x.
+    assert settings.AI_FEEDBACK_NEGATIVE_WEIGHT / settings.AI_FEEDBACK_POSITIVE_WEIGHT == 3.0
+
+
+def test_sampling_weight_from_settings():
+    """Hallazgo P2.8: los pesos se leen de settings, NO están hardcodeados.
+
+    Con override de entorno (AI_FEEDBACK_NEGATIVE_WEIGHT /
+    AI_FEEDBACK_POSITIVE_WEIGHT) el balance del dataset cambia sin tocar
+    código; los tipos desconocidos se tratan como feedback positivo.
+    """
+    from django.test import override_settings
+
+    with override_settings(AI_FEEDBACK_NEGATIVE_WEIGHT=5.0, AI_FEEDBACK_POSITIVE_WEIGHT=0.5):
+        assert StubAIEngine.sampling_weight("correct") == 5.0
+        assert StubAIEngine.sampling_weight("reject") == 5.0
+        assert StubAIEngine.sampling_weight("accept") == 0.5
+        assert StubAIEngine.sampling_weight("otro") == 0.5
+
+    # Fuera del override vuelven los defaults (lectura en cada llamada).
+    assert StubAIEngine.sampling_weight("correct") == 3.0
+    assert StubAIEngine.sampling_weight("accept") == 1.0

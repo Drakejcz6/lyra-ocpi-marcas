@@ -16,6 +16,7 @@ import {
   Download,
   FileText,
   Loader2,
+  Lock,
   Pencil,
   PencilLine,
   RefreshCw,
@@ -114,6 +115,10 @@ export function DictamenTab({ exam }: { exam: ExamDetail }) {
 
   const { isDirty } = form.formState;
   const isDeciding = decisionMutation.isPending || feedbackMutation.isPending;
+  // Hallazgo P2.11: el backend congela el borrador tras una decisión terminal
+  // (isFrozen=true); la edición/regeneración se deshabilita en la UI y el
+  // backend responde 409 DRAFT_LOCKED como defensa de último recurso.
+  const isFrozen = draft?.isFrozen === true;
 
   /** Guarda las correcciones del examinador (bases legales: una por línea). */
   const onSave = (values: DictamenFormValues): void => {
@@ -233,7 +238,7 @@ export function DictamenTab({ exam }: { exam: ExamDetail }) {
             <Button
               type="submit"
               form={FORM_ID}
-              disabled={!isDirty || updateDraft.isPending}
+              disabled={isFrozen || !isDirty || updateDraft.isPending}
               aria-label="Guardar correcciones del borrador de dictamen"
             >
               {updateDraft.isPending ? (
@@ -249,7 +254,7 @@ export function DictamenTab({ exam }: { exam: ExamDetail }) {
             <Button
               variant="outline"
               onClick={() => setRegenerateOpen(true)}
-              disabled={generateDraft.isPending}
+              disabled={isFrozen || generateDraft.isPending}
               aria-label="Regenerar el borrador de dictamen con la IA"
             >
               <RefreshCw aria-hidden /> Regenerar borrador
@@ -265,6 +270,16 @@ export function DictamenTab({ exam }: { exam: ExamDetail }) {
         }
       >
         <div className="space-y-4">
+          {isFrozen ? (
+            <Alert role="status" className="border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+              <Lock aria-hidden />
+              <AlertTitle>Dictamen congelado</AlertTitle>
+              <AlertDescription>
+                El examen tiene una decisión final registrada: el dictamen emitido queda congelado para preservar su
+                integridad legal y no admite más ediciones ni regeneraciones.
+              </AlertDescription>
+            </Alert>
+          ) : null}
           <div className="flex flex-wrap items-center gap-2">
             <ScoreBadge score={draft.confidence} label="Confianza IA" />
             <ToneBadge tone={RECOMMENDATION_TONE[draft.recommendation]}>
@@ -287,7 +302,7 @@ export function DictamenTab({ exam }: { exam: ExamDetail }) {
                 render={({ field }) => (
                   <FormItem>
                     <FormLabel>Recomendación</FormLabel>
-                    <Select value={field.value} onValueChange={field.onChange}>
+                    <Select value={field.value} onValueChange={field.onChange} disabled={isFrozen}>
                       <FormControl>
                         <SelectTrigger className="w-full sm:max-w-xs" aria-label="Recomendación del dictamen">
                           <SelectValue placeholder="Seleccione la recomendación" />
@@ -315,7 +330,7 @@ export function DictamenTab({ exam }: { exam: ExamDetail }) {
                   <FormItem>
                     <FormLabel>Conclusión</FormLabel>
                     <FormControl>
-                      <Textarea rows={3} {...field} aria-label="Conclusión del dictamen" />
+                      <Textarea rows={3} {...field} disabled={isFrozen} aria-label="Conclusión del dictamen" />
                     </FormControl>
                     <FormMessage />
                   </FormItem>
@@ -328,7 +343,7 @@ export function DictamenTab({ exam }: { exam: ExamDetail }) {
                   <FormItem>
                     <FormLabel>Análisis</FormLabel>
                     <FormControl>
-                      <Textarea rows={8} {...field} aria-label="Análisis del dictamen" />
+                      <Textarea rows={8} {...field} disabled={isFrozen} aria-label="Análisis del dictamen" />
                     </FormControl>
                     <FormMessage />
                   </FormItem>
@@ -341,7 +356,7 @@ export function DictamenTab({ exam }: { exam: ExamDetail }) {
                   <FormItem>
                     <FormLabel>Bases legales (una por línea)</FormLabel>
                     <FormControl>
-                      <Textarea rows={4} {...field} aria-label="Bases legales del dictamen, una por línea" />
+                      <Textarea rows={4} {...field} disabled={isFrozen} aria-label="Bases legales del dictamen, una por línea" />
                     </FormControl>
                     <FormDescription>Escriba una norma o artículo por línea; se guardarán como lista.</FormDescription>
                     <FormMessage />

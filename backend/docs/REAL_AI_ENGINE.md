@@ -81,10 +81,16 @@ Recomendaciones:
 
 - Cada decisión del examinador genera `Feedback` con snapshots (`ai_output`,
   `human_decision`) y tipo `accept/correct/reject`.
-- Estrategia de sampling: **el feedback negativo (`correct`/`reject`) pesa 3x**
-  frente al positivo (ver `StubAIEngine.sampling_weight`, placeholder
-  determinista a reemplazar por la estrategia real, p. ej. prioridad por
-  incertidumbre + diversidad).
+- Estrategia de sampling: **el feedback negativo (`correct`/`reject`) pesa
+  `AI_FEEDBACK_NEGATIVE_WEIGHT`** (env, default `3.0`) frente al positivo que
+  pesa `AI_FEEDBACK_POSITIVE_WEIGHT` (env, default `1.0`) — hallazgo P2.8:
+  los pesos viven en settings, NO en el código (antes estaban 3x/1x
+  hardcodeados en `StubAIEngine.sampling_weight`).
+  **OBLIGACIÓN CONTRACTUAL**: `RealAIEngine` DEBE leer los MISMOS settings al
+  construir el dataset de fine-tuning — nunca re-hardcodear los pesos — para
+  que cambiar `AI_ENGINE_CLASS` no altere el balance del dataset
+  (véase `StubAIEngine.sampling_weight` como referencia y la nota en la
+  docstring de `AIEngine`, `apps/ai_engine/interfaces.py`).
 - Beat ejecuta `check_pending_feedback` cada hora: con ≥100 feedback nuevos
   encola `retrain_model` (trigger `AUTO_100`); el ADMIN también puede lanzarlo
   manualmente. Al terminar, los feedback usados se marcan

@@ -147,6 +147,13 @@ class AIEngine(ABC):
 
     Contrato de integración del equipo de ML (docs/REAL_AI_ENGINE.md):
     implementar los 5 métodos y registrar la clase en AI_ENGINE_CLASS.
+
+    Nota de aprendizaje activo (hallazgo P2.8): cualquier implementación que
+    construya el dataset de fine-tuning DEBE leer los pesos de muestreo de
+    `settings.AI_FEEDBACK_NEGATIVE_WEIGHT` (feedback CORRECT/REJECT) y
+    `settings.AI_FEEDBACK_POSITIVE_WEIGHT` (feedback ACCEPT) — véase
+    StubAIEngine.sampling_weight — para que el balance del dataset sea
+    configurable y homogéneo entre motores.
     """
 
     @abstractmethod

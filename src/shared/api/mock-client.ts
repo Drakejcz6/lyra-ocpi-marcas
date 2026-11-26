@@ -543,6 +543,7 @@ function buildDraft(exam: ExamState): DraftDictamen {
     generatedAt: nowIso(),
     editedAt: null,
     editedBy: null,
+    isFrozen: false,
   };
 }
 
@@ -735,6 +736,10 @@ export const mockClient: ApiClient = {
       if (exam.summary.aiConfidence === null) {
         throw new ApiError('VALIDATION', 'Ejecute el análisis de IA antes de generar el borrador de dictamen.', 422);
       }
+      // Hallazgo P2.11: el dictamen de un expediente decidido no se regenera.
+      if (exam.summary.status === 'APPROVED' || exam.summary.status === 'REJECTED') {
+        throw new ApiError('CONFLICT', 'El dictamen está congelado: el examen tiene una decisión final registrada.', 409);
+      }
       const draft = buildDraft(exam);
       const existing = state.drafts.get(id);
       draft.version = existing ? existing.version + 1 : 1;
@@ -748,9 +753,17 @@ export const mockClient: ApiClient = {
       requireAuth();
       const draft = state.drafts.get(id);
       if (!draft) throw new ApiError('NOT_FOUND', 'Genere primero el borrador de dictamen.', 404);
+      // Hallazgo P2.11: estados terminales/borrador congelado -> 409 DRAFT_LOCKED.
+      const exam = state.exams.find((e) => e.summary.id === id);
+      const locked = exam ? exam.summary.status === 'APPROVED' || exam.summary.status === 'REJECTED' : false;
+      if (locked || draft.isFrozen) {
+        throw new ApiError('CONFLICT', 'El dictamen está congelado: el examen tiene una decisión final registrada.', 409);
+      }
       const updated: DraftDictamen = {
         ...draft,
         ...payload,
+        // Cada PATCH crea una NUEVA versión (P2.11).
+        version: draft.version + 1,
         editedAt: nowIso(),
         editedBy: `${state.currentUser!.firstName} ${state.currentUser!.lastName}`,
       };
@@ -770,6 +783,11 @@ export const mockClient: ApiClient = {
       };
       exam.summary.status = map[payload.decision];
       exam.summary.updatedAt = nowIso();
+      // Hallazgo P2.11: decisión terminal congela el borrador (integridad legal).
+      const draft = state.drafts.get(id);
+      if (draft && (payload.decision === 'accept' || payload.decision === 'reject')) {
+        draft.isFrozen = true;
+      }
       exam.history.push({
         status: exam.summary.status,
         timestamp: nowIso(),

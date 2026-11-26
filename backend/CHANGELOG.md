@@ -3,6 +3,115 @@
 Formato: [Hallazgo/épica] — fecha (ISO-8601). Convención de versiones: el
 contrato se versiona en `openapi.yaml` (`info.version`, APP_VERSION).
 
+## [1.10.0] — 2026-11-25 — Cierre de hallazgos P2 de coherencia backend↔frontend: SHADOW visible, pesos de muestreo configurables, ciclo de vida del dictamen y paginación explícita (tarea de revisión senior)
+
+### Añadido (P2.7 — estado SHADOW visible y orden de lectura)
+- `apps/model_registry/serializers.py`: `status` pasa de `CharField` libre a
+  `ChoiceField` sobre `VersionStatus` — el schema declara el enum
+  `ModelVersionStatusEnum` (ACTIVE|SHADOW|ARCHIVED); los valores en runtime no
+  cambian (aditivo/restrictivo, sin ruptura del frontend).
+- `apps/model_registry/selectors.py`: `list_versions` ordena ACTIVE primero,
+  luego SHADOW, al final ARCHIVED (fecha desc dentro de cada grupo) con
+  `Case/When`; `ModelVersionsListView` consume el selector y el panel admin
+  (Next.js) eliminó su re-orden por fecha del cliente.
+- Tests (3): `test_model_versions_returns_shadow`,
+  `test_model_versions_ordering`, `test_model_versions_orden_en_selector_sin_api`.
+
+### Cambiado (P2.8 — sampling_weight configurable)
+- `config/settings/base.py`: `AI_FEEDBACK_NEGATIVE_WEIGHT=3.0` y
+  `AI_FEEDBACK_POSITIVE_WEIGHT=1.0` (env). `StubAIEngine.sampling_weight` lee
+  los settings en cada llamada (retorna `float`); la nota del entrenamiento en
+  `admin_ops/tasks.py` reporta el peso vigente. El contrato de integración
+  (`AIEngine` + docs/REAL_AI_ENGINE.md) obliga a `RealAIEngine` a leer los
+  MISMOS settings.
+- Tests: `test_sampling_weight_from_settings` (override) y la prueba de
+  defaults actualizada a settings.
+
+### Añadido (P2.11 — reglas de edición del draft y congelamiento)
+- Migración `dictamen/0002_draftdictamen_is_frozen_draftdictamenrevision`:
+  `DraftDictamen.is_frozen` + tabla `DraftDictamenRevision` (historial
+  inmutable, UNIQUE (exam, version)).
+- `dictamen/services.py`: guardia `DRAFT_LOCKED` (409) cuando el examen está
+  APPROVED/REJECTED o el borrador congelado (aplica a PATCH y a POST
+  regenerar); cada PATCH incrementa `version` y archiva el contenido previo y
+  nuevo en `DraftDictamenRevision`; `freeze_draft_for_decision` es invocado
+  por `decisions/services.py` en la MISMA transacción de decisiones
+  ACCEPT/REJECT (CORRECT no congela).
+- Contrato (aditivo): `DraftDictamen.isFrozen` en el serializer; el panel
+  `dictamen-tab.tsx` deshabilita edición/regeneración y muestra el aviso
+  "Dictamen congelado". openapi.yaml + openapi.json + generated.ts
+  regenerados (meta-test de sincronización verde).
+- Admin: `DraftDictamenRevisionAdmin` solo lectura (historial sin mutación).
+- Tests (7): allowed_in_revision (AI_COMPLETED e IN_REVIEW),
+  locked_after_decision (ACCEPT y REJECT), creates_version (v1..v3 con
+  contenido exacto por revisión), correct_no_congela y regeneración continua;
+  `test_regeneracion_incrementa_version` actualizado a la semántica de
+  versionado por edición.
+
+### Confirmado (P2.12 — paginación explícita de usuarios)
+- `accounts/views.py`: `UserViewSet.pagination_class = DefaultPagination`
+  explícito (la forma `Paginated<User>` ya era la real vía default global;
+  deja de depender de un accidente de configuración).
+- Tests (3): `test_users_paginated_shape`, `test_users_page_size_respected`
+  (25 usuarios, pageSize=10, 404 fuera de rango) y búsqueda con forma estable.
+
+## [1.9.0] — 2026-11-25 — Cierre de hallazgos P2 de operación: límites de lote con presupuesto de tiempo, retención de datos y alertas conectadas (tarea de revisión senior)
+
+### Añadido (P2.4 — límites y timeouts de batch)
+- `config/settings/base.py`: `BATCH_MAX_FILES=10`, `BATCH_MAX_FILE_MB=10`,
+  `BATCH_MAX_TOTAL_MB=50`, `BATCH_TASK_TIMEOUT_SECONDS=600` (env).
+- `apps/batch/services.assert_batch_limits`: frontera única (cantidad →
+  tamaño por archivo → total) compartida por la vía multipart
+  (`BatchUploadSerializer`) y la vía JSON stub (vista), con
+  `400 VALIDATION details.reason` = `BATCH_TOO_MANY_FILES` /
+  `BATCH_FILE_TOO_LARGE` / `BATCH_TOTAL_TOO_LARGE` (y `BATCH_EMPTY`).
+- `apps/batch/tasks.py`: `process_batch` con
+  `soft_time_limit=BATCH_TASK_TIMEOUT_SECONDS` (+60 hard) — el timeout
+  finaliza el lote `PARTIAL` con `BATCH_TIMEOUT` por archivo no procesado;
+  sub-tarea `process_batch_file` por archivo con try/except propio: un fallo
+  no aborta el lote (ítem FAILED, lote continúa; PARTIAL reanudable).
+- Tests (5): `test_batch_exceeds_files_rejected`,
+  `test_batch_exceeds_total_size`, `test_batch_partial_on_file_error`,
+  `test_batch_timeout_sets_partial`,
+  `test_batch_json_path_aplica_limites_de_cantidad`.
+
+### Añadido (P2.5 — retención de datos)
+- Settings: `RETENTION_FEEDBACK_DAYS=1825` (5 años),
+  `RETENTION_AUDIT_EVENT_DAYS=None` (append-only, NUNCA se borra y la ventana
+  configurada se ignora con advertencia), `RETENTION_BATCH_RESULTS_DAYS=90`.
+- `apps/feedback/services.purge_old_feedback` (+ comando
+  `purge_old_feedback` seguro por defecto con `--dry-run/--no-dry-run` y task
+  de beat semanal `purge-feedback-retention`): ANONIMIZA el feedback
+  consumido fuera de ventana (`justification -> "[purged]"`,
+  `anonymized_at`) — jamás borra. `apps/batch/services.purge_old_batch_results`
+  (+ beat `purge-batch-results`): elimina `BatchJob` terminales fuera de
+  ventana (los Exámenes del lote no se tocan). Reporte `PurgeReport` común
+  (`apps/common/retention.py`) y `AuditEvent` de registro en la misma
+  transacción (`FEEDBACK_RETENTION_PURGED` / `BATCH_RESULTS_PURGED`).
+- Tests (4): `test_purge_feedback_old`, `test_purge_does_not_touch_recent`,
+  `test_purge_never_deletes_audit` (con `RETENTION_AUDIT_EVENT_DAYS=1`
+  hostil: se ignora), `test_purge_comando_gestion_dry_run_por_defecto`.
+
+### Añadido (P2.6 — alertas de MODEL_RETRAINED abortado)
+- `apps/admin_ops/services.notify_retrain_aborted`: alerta IDEMPOTENTE del
+  despliegue abortado — log JSON WARNING `event=MODEL_DEPLOY_ABORTED`,
+  email a `ADMIN_ALERT_EMAIL` (send_mail) y webhook POST JSON a
+  `ADMIN_ALERT_WEBHOOK` (timeout 5 s); canales best-effort
+  (`ALERT_SEND_FAILED` no revierte). Reclamo atómico vía
+  `RetrainJob.alert_sent_at` (migración `0003`): reintentos nunca duplican.
+  `admin_ops/tasks.retrain_model` la invoca tras persistir el AuditEvent.
+- Settings: `ADMIN_ALERT_EMAIL`, `ADMIN_ALERT_WEBHOOK` (documentación de
+  configuración y pruebas en DEPLOYMENT §5.2).
+- Tests (5): `test_alert_email_on_aborted_retrain`,
+  `test_alert_not_sent_on_success`, `test_alert_idempotent`,
+  `test_alert_canal_email_silencioso_si_smtp_falla` e integración con la
+  guardia F1 de `retrain_model` (RNG forzado determinista).
+
+### Documentación
+- README §16.4 (Operación de lotes), §16.5 (Retención de datos), §16.6
+  (Alertas) y §17 (Estados del modelo, Ciclo de vida del dictamen,
+  Paginación); DEPLOYMENT §5.2 (configuración y prueba de alertas).
+
 ## [1.8.0] — 2026-11-25 — Cierre de hallazgos P2: rate limiting documentado, magic bytes en uploads y health checks profundos (tarea de revisión senior)
 
 ### Añadido (P2.1 — rate limiting con valores documentados)

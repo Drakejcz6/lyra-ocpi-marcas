@@ -108,13 +108,19 @@ def purge_old_feedback(*, dry_run: bool = True, now: datetime | None = None) -> 
     candidates = stale.count()
     if dry_run:
         return PurgeReport(
-            scope="feedback", dry_run=True, cutoff=cutoff,
-            candidates=candidates, affected=0,
+            scope="feedback",
+            dry_run=True,
+            cutoff=cutoff,
+            candidates=candidates,
+            affected=0,
         )
     if candidates == 0:
         return PurgeReport(
-            scope="feedback", dry_run=False, cutoff=cutoff,
-            candidates=0, affected=0,
+            scope="feedback",
+            dry_run=False,
+            cutoff=cutoff,
+            candidates=0,
+            affected=0,
         )
     affected = stale.update(justification=PURGED_JUSTIFICATION, anonymized_at=reference)
     record_audit_event(
@@ -130,6 +136,9 @@ def purge_old_feedback(*, dry_run: bool = True, now: datetime | None = None) -> 
         },
     )
     return PurgeReport(
-        scope="feedback", dry_run=False, cutoff=cutoff,
-        candidates=candidates, affected=affected,
+        scope="feedback",
+        dry_run=False,
+        cutoff=cutoff,
+        candidates=candidates,
+        affected=affected,
     )

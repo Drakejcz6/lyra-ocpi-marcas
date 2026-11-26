@@ -57,9 +57,7 @@ class RetrainJob(UUIDModel, TimeStampedModel):
     # alerta MODEL_DEPLOY_ABORTED (log JSON + email + webhook). El envío se
     # reclama con un UPDATE condicional atómico sobre alert_sent_at IS NULL:
     # un reintento del task o una doble llamada nunca duplican la alerta.
-    alert_sent_at = models.DateTimeField(
-        "alerta enviada", null=True, blank=True, editable=False
-    )
+    alert_sent_at = models.DateTimeField("alerta enviada", null=True, blank=True, editable=False)
 
     class Meta:
         ordering = ["-created_at"]

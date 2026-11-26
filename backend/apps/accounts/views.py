@@ -20,6 +20,7 @@ from apps.accounts.serializers import LoginSerializer, UserSerializer, UserWrite
 from apps.accounts.services import create_user, deactivate_user, update_user
 from apps.audit.services import AuditAction, record_audit_event
 from apps.common.exceptions import ApiError
+from apps.common.pagination import DefaultPagination
 from apps.common.permissions import IsAdmin
 
 
@@ -113,10 +114,19 @@ class MeView(APIView):
 
 
 class UserViewSet(viewsets.ModelViewSet):
-    """CRUD /api/v1/users (solo ADMIN). DELETE = desactivación segura."""
+    """CRUD /api/v1/users (solo ADMIN). DELETE = desactivación segura.
+
+    Contrato de listado (hallazgo P2.12): `Paginated<User>` con la misma
+    forma que exams/audit ({count, next, previous, results}, parámetros
+    `page`/`pageSize` de `DefaultPagination`). Hoy la paginación llegaba del
+    default global de DRF; se declara EXPLÍCITA en la vista para que el
+    contrato no dependa de un accidente de configuración y quede claro qué
+    endpoint es paginado y cuál no (model-versions, p. ej., no lo es).
+    """
 
     serializer_class = UserSerializer
     permission_classes = [IsAdmin]
+    pagination_class = DefaultPagination
     lookup_field = "id"
 
     def get_queryset(self):  # type: ignore[no-untyped-def]

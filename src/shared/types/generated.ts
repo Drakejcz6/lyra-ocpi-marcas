@@ -28,7 +28,14 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description GET /admin/model-versions -> ModelVersion[] sin paginar (-trainedAt). */
+        /**
+         * @description GET /admin/model-versions -> ModelVersion[] sin paginar.
+         *
+         *     Orden del contrato (hallazgo P2.7): ACTIVE primero, luego SHADOW y al
+         *     final ARCHIVED; dentro de cada grupo por fecha de entrenamiento desc.
+         *     La lógica vive en el selector `list_versions` (apps/model_registry/
+         *     selectors.py); la vista solo orquesta HTTP.
+         */
         get: operations["admin_model_versions_list"];
         put?: never;
         post?: never;
@@ -617,7 +624,16 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description CRUD /api/v1/users (solo ADMIN). DELETE = desactivación segura. */
+        /**
+         * @description CRUD /api/v1/users (solo ADMIN). DELETE = desactivación segura.
+         *
+         *     Contrato de listado (hallazgo P2.12): `Paginated<User>` con la misma
+         *     forma que exams/audit ({count, next, previous, results}, parámetros
+         *     `page`/`pageSize` de `DefaultPagination`). Hoy la paginación llegaba del
+         *     default global de DRF; se declara EXPLÍCITA en la vista para que el
+         *     contrato no dependa de un accidente de configuración y quede claro qué
+         *     endpoint es paginado y cuál no (model-versions, p. ej., no lo es).
+         */
         get: operations["users_list"];
         put?: never;
         /** @description Crea y responde con el contrato User (id, createdAt, etc.). */
@@ -635,16 +651,43 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description CRUD /api/v1/users (solo ADMIN). DELETE = desactivación segura. */
+        /**
+         * @description CRUD /api/v1/users (solo ADMIN). DELETE = desactivación segura.
+         *
+         *     Contrato de listado (hallazgo P2.12): `Paginated<User>` con la misma
+         *     forma que exams/audit ({count, next, previous, results}, parámetros
+         *     `page`/`pageSize` de `DefaultPagination`). Hoy la paginación llegaba del
+         *     default global de DRF; se declara EXPLÍCITA en la vista para que el
+         *     contrato no dependa de un accidente de configuración y quede claro qué
+         *     endpoint es paginado y cuál no (model-versions, p. ej., no lo es).
+         */
         get: operations["users_retrieve"];
         /** @description Actualiza y responde con el contrato User. */
         put: operations["users_update"];
         post?: never;
-        /** @description CRUD /api/v1/users (solo ADMIN). DELETE = desactivación segura. */
+        /**
+         * @description CRUD /api/v1/users (solo ADMIN). DELETE = desactivación segura.
+         *
+         *     Contrato de listado (hallazgo P2.12): `Paginated<User>` con la misma
+         *     forma que exams/audit ({count, next, previous, results}, parámetros
+         *     `page`/`pageSize` de `DefaultPagination`). Hoy la paginación llegaba del
+         *     default global de DRF; se declara EXPLÍCITA en la vista para que el
+         *     contrato no dependa de un accidente de configuración y quede claro qué
+         *     endpoint es paginado y cuál no (model-versions, p. ej., no lo es).
+         */
         delete: operations["users_destroy"];
         options?: never;
         head?: never;
-        /** @description CRUD /api/v1/users (solo ADMIN). DELETE = desactivación segura. */
+        /**
+         * @description CRUD /api/v1/users (solo ADMIN). DELETE = desactivación segura.
+         *
+         *     Contrato de listado (hallazgo P2.12): `Paginated<User>` con la misma
+         *     forma que exams/audit ({count, next, previous, results}, parámetros
+         *     `page`/`pageSize` de `DefaultPagination`). Hoy la paginación llegaba del
+         *     default global de DRF; se declara EXPLÍCITA en la vista para que el
+         *     contrato no dependa de un accidente de configuración y quede claro qué
+         *     endpoint es paginado y cuál no (model-versions, p. ej., no lo es).
+         */
         patch: operations["users_partial_update"];
         trace?: never;
     };
@@ -809,6 +852,7 @@ export interface components {
             editedAt: string | null;
             /** @description Nombre de usuario del último editor humano o null. */
             readonly editedBy: string | null;
+            isFrozen: boolean;
         };
         /** @description Indicador de deriva del modelo (contrato DriftIndicator). */
         DriftIndicator: {
@@ -998,7 +1042,16 @@ export interface components {
         LogoutRequestRequest: {
             refresh?: string;
         };
-        /** @description Contrato `ModelVersion` del frontend (id, version, trainedAt, metrics...). */
+        /**
+         * @description Contrato `ModelVersion` del frontend (id, version, trainedAt, metrics...).
+         *
+         *     `status` es ChoiceField sobre `VersionStatus` (hallazgo P2.7): el schema
+         *     OpenAPI declara el enum `ModelVersionStatusEnum` (ACTIVE|SHADOW|ARCHIVED)
+         *     en lugar de un string libre, y el frontend (tipo TS `ModelVersionStatus`
+         *     + badges del panel admin) recibe EXACTAMENTE los tres valores del ciclo
+         *     de vida. Los valores en runtime no cambian: cambio aditivo/restrictivo
+         *     del contrato, sin romper consumidores.
+         */
         ModelVersion: {
             id: string;
             version: string;
@@ -1006,10 +1059,17 @@ export interface components {
             trainedAt: string;
             /** @description Username del responsable o 'sistema' para entrenamientos automáticos. */
             readonly trainedBy: string;
-            status: string;
+            status: components["schemas"]["ModelVersionStatusEnum"];
             metrics: unknown;
             notes: string;
         };
+        /**
+         * @description * `ACTIVE` - Activa
+         *     * `SHADOW` - En sombra
+         *     * `ARCHIVED` - Archivada
+         * @enum {string}
+         */
+        ModelVersionStatusEnum: "ACTIVE" | "SHADOW" | "ARCHIVED";
         /** @description Contrato MonitoringMetrics completo (GET /admin/monitoring). */
         MonitoringMetrics: {
             byVersion: components["schemas"]["MonitoringPoint"][];
@@ -1910,7 +1970,7 @@ export interface operations {
                     "application/json": components["schemas"]["JobIdResponse"];
                 };
             };
-            /** @description 400 INVALID_FILE_TYPE: magic bytes fuera de la lista blanca o incoherentes con el MIME/extensión declarado; 400 VALIDATION: tamaño sobre UPLOAD_MAX_MB o lote fuera de rango. */
+            /** @description 400 INVALID_FILE_TYPE: magic bytes fuera de la lista blanca o incoherentes con el MIME/extensión declarado; 400 VALIDATION: tamaño sobre UPLOAD_MAX_MB/BATCH_MAX_FILE_MB, lote fuera de rango (details.reason=BATCH_TOO_MANY_FILES) o tamaño total sobre BATCH_MAX_TOTAL_MB (details.reason=BATCH_TOTAL_TOO_LARGE). */
             400: {
                 headers: {
                     /** @description Valor 'true' cuando la respuesta es una repetición cacheada de un reintento. */

@@ -247,6 +247,8 @@ export interface DraftDictamen {
   generatedAt: string;
   editedAt: string | null;
   editedBy: string | null;
+  /** Hallazgo P2.11: true tras decisión terminal (ACCEPT/REJECT) — edición bloqueada (409 DRAFT_LOCKED). */
+  isFrozen: boolean;
 }
 
 export interface DraftUpdatePayload {

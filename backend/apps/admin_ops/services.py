@@ -271,12 +271,10 @@ def notify_retrain_aborted(
 
     job = RetrainJob.objects.get(pk=retrain_job_id)
     channels: list[str] = []
-    if settings.ADMIN_ALERT_EMAIL:
-        if _send_aborted_email(job=job, payload=payload):
-            channels.append("email")
-    if settings.ADMIN_ALERT_WEBHOOK:
-        if _send_aborted_webhook(payload=payload):
-            channels.append("webhook")
+    if settings.ADMIN_ALERT_EMAIL and _send_aborted_email(job=job, payload=payload):
+        channels.append("email")
+    if settings.ADMIN_ALERT_WEBHOOK and _send_aborted_webhook(payload=payload):
+        channels.append("webhook")
     if not channels:
         logger.warning(
             "%s emitido sin canales configurados (ADMIN_ALERT_EMAIL/ADMIN_ALERT_WEBHOOK).",
@@ -307,9 +305,7 @@ def _send_aborted_email(*, job: RetrainJob, payload: dict[str, object]) -> bool:
         )
         return True
     except Exception:
-        logger.warning(
-            "%s channel=email job=%s", ALERT_SEND_FAILED_EVENT, job.pk, exc_info=True
-        )
+        logger.warning("%s channel=email job=%s", ALERT_SEND_FAILED_EVENT, job.pk, exc_info=True)
         return False
 
 

@@ -78,12 +78,13 @@ def assert_batch_limits(*, file_count: int, file_sizes: list[int] | None = None)
     if file_count > max_files:
         raise ApiError(
             code="VALIDATION",
-            message=(
-                f"El lote admite un máximo de {max_files} archivos (recibidos {file_count})."
-            ),
+            message=(f"El lote admite un máximo de {max_files} archivos (recibidos {file_count})."),
             status_code=400,
-            details={"reason": "BATCH_TOO_MANY_FILES", "maxFiles": max_files,
-                     "received": file_count},
+            details={
+                "reason": "BATCH_TOO_MANY_FILES",
+                "maxFiles": max_files,
+                "received": file_count,
+            },
         )
     if file_sizes is None:
         return
@@ -107,8 +108,11 @@ def assert_batch_limits(*, file_count: int, file_sizes: list[int] | None = None)
                 f"(recibidos {total_mb} MB)."
             ),
             status_code=400,
-            details={"reason": "BATCH_TOTAL_TOO_LARGE", "maxTotalMb": max_total_mb,
-                     "totalMb": total_mb},
+            details={
+                "reason": "BATCH_TOTAL_TOO_LARGE",
+                "maxTotalMb": max_total_mb,
+                "totalMb": total_mb,
+            },
         )
 
 
@@ -129,13 +133,19 @@ def purge_old_batch_results(*, dry_run: bool = True, now: datetime | None = None
     candidates = stale.count()
     if dry_run:
         return PurgeReport(
-            scope="batch_results", dry_run=True, cutoff=cutoff,
-            candidates=candidates, affected=0,
+            scope="batch_results",
+            dry_run=True,
+            cutoff=cutoff,
+            candidates=candidates,
+            affected=0,
         )
     if candidates == 0:
         return PurgeReport(
-            scope="batch_results", dry_run=False, cutoff=cutoff,
-            candidates=0, affected=0,
+            scope="batch_results",
+            dry_run=False,
+            cutoff=cutoff,
+            candidates=0,
+            affected=0,
         )
     stale.delete()
     record_audit_event(
@@ -144,10 +154,12 @@ def purge_old_batch_results(*, dry_run: bool = True, now: datetime | None = None
         resource_id="retention",
         actor=None,
         target=f"batch>{days}d",
-        payload={"candidates": candidates, "affected": candidates,
-                 "cutoff": cutoff.isoformat()},
+        payload={"candidates": candidates, "affected": candidates, "cutoff": cutoff.isoformat()},
     )
     return PurgeReport(
-        scope="batch_results", dry_run=False, cutoff=cutoff,
-        candidates=candidates, affected=candidates,
+        scope="batch_results",
+        dry_run=False,
+        cutoff=cutoff,
+        candidates=candidates,
+        affected=candidates,
     )

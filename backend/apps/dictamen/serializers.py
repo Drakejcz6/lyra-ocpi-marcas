@@ -19,6 +19,9 @@ class DraftDictamenSerializer(serializers.ModelSerializer):
     generatedAt = serializers.DateTimeField(source="generated_at")
     editedAt = serializers.DateTimeField(source="edited_at", allow_null=True)
     editedBy = serializers.SerializerMethodField()
+    # Hallazgo P2.11 (aditivo): el congelamiento es visible para el frontend
+    # para deshabilitar la edición del dictamen decidido (isFrozen).
+    isFrozen = serializers.BooleanField(source="is_frozen")
 
     class Meta:
         model = DraftDictamen
@@ -34,6 +37,7 @@ class DraftDictamenSerializer(serializers.ModelSerializer):
             "generatedAt",
             "editedAt",
             "editedBy",
+            "isFrozen",
         )
 
     def get_id(self, obj: DraftDictamen) -> str:

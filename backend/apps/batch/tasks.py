@@ -205,9 +205,7 @@ def process_batch(self: Task, batch_id: str) -> str:
         logger.info("Lote %s ya en procesamiento/completado; ejecución omitida.", batch_id)
         return str(job.pk)
 
-    queued_ids = [
-        item["id"] for item in job.results if item.get("status") == BatchItemState.QUEUED
-    ]
+    queued_ids = [item["id"] for item in job.results if item.get("status") == BatchItemState.QUEUED]
     try:
         for item_id in queued_ids:
             # Sub-tarea EN LÍNEA (`apply`): aislamiento por archivo con

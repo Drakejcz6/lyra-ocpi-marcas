@@ -188,13 +188,28 @@ def _persist_decision(
     exam.add_status_event(new_status, actor=user.username)
     exam.save(update_fields=["status", "updated_at"])
 
+    # Hallazgo P2.11: SOLO las decisiones TERMINALES (ACCEPT/REJECT) congelan
+    # el borrador del dictamen, en la MISMA transacción (integridad legal del
+    # dictamen emitido): sin ventana con decisión registrada y borrador
+    # editable. CORRECT (IN_REVIEW) deja el borrador vivo: el examen vuelve a
+    # revisión. Import diferido para no acoplar el arranque de apps.
+    draft_frozen = False
+    if decision_type in (DecisionType.ACCEPT, DecisionType.REJECT):
+        from apps.dictamen.services import freeze_draft_for_decision
+
+        draft_frozen = freeze_draft_for_decision(exam)
+
     record_audit_event(
         action=AuditAction.DECISION_SUBMITTED,
         resource_type="exam",
         resource_id=str(exam.pk),
         actor=user,
         target=exam.file_number,
-        payload={"decision": decision_key, "aiConfidence": exam.ai_confidence},
+        payload={
+            "decision": decision_key,
+            "aiConfidence": exam.ai_confidence,
+            "draftFrozen": draft_frozen,
+        },
         request=request,
     )
     record_audit_event(

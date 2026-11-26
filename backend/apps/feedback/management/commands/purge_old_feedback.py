@@ -20,7 +20,7 @@ class Command(BaseCommand):
     help = (
         "Anonimiza Feedback con used_in_training=True fuera de la ventana "
         "RETENTION_FEEDBACK_DAYS (default 1825 días): justification -> "
-        "\"[purged]\" + marca anonymized_at; NUNCA borra registros ni toca "
+        '"[purged]" + marca anonymized_at; NUNCA borra registros ni toca '
         "AuditEvent (append-only). Seguro por defecto: sin --no-dry-run solo "
         "informa."
     )

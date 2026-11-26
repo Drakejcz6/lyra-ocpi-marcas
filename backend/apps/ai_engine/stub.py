@@ -459,13 +459,24 @@ class StubAIEngine(AIEngine):
 
     # ------------------------------------------------- aprendizaje activo --
     @staticmethod
-    def sampling_weight(decision_type: str) -> int:
+    def sampling_weight(decision_type: str) -> float:
         """Peso de muestreo del fine-tuning (aprendizaje activo, regla 8).
 
-        El feedback negativo (CORRECT/REJECT) pesa 3x frente al positivo:
-        placeholder determinista hasta que el equipo de ML lo implemente.
+        El feedback NEGATIVO (CORRECT/REJECT) pesa
+        `settings.AI_FEEDBACK_NEGATIVE_WEIGHT` (default 3.0) frente al
+        positivo (ACCEPT y cualquier tipo desconocido) que pesa
+        `settings.AI_FEEDBACK_POSITIVE_WEIGHT` (default 1.0). Hallazgo P2.8:
+        los pesos YA NO están hardcodeados; se leen de settings en cada
+        llamada para que el balance del dataset sea configurable por entorno.
+        CONTRATO DEL MOTOR REAL: `RealAIEngine` (docs/REAL_AI_ENGINE.md)
+        DEBE leer los mismos settings — nunca re-hardcodear los pesos — para
+        que cambiar AI_ENGINE_CLASS no altere el balance del dataset.
         """
-        return {"accept": 1, "correct": 3, "reject": 3}.get(decision_type, 1)
+        negative_weight = float(settings.AI_FEEDBACK_NEGATIVE_WEIGHT)
+        positive_weight = float(settings.AI_FEEDBACK_POSITIVE_WEIGHT)
+        if str(decision_type).lower() in {"correct", "reject"}:
+            return negative_weight
+        return positive_weight
 
 
 _ = date  # referencia documental

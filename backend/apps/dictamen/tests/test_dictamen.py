@@ -37,11 +37,13 @@ def test_generate_201_con_recomendacion_coherente(examiner_client, analyzed_exam
         "generatedAt",
         "editedAt",
         "editedBy",
+        "isFrozen",
     }
     assert body["recommendation"] in {"APPROVE", "REJECT", "OBSERVE"}
     assert body["examId"] == str(analyzed_exam.pk)
     assert body["version"] == 1
     assert body["editedBy"] is None
+    assert body["isFrozen"] is False  # examen sin decisión: editable
     assert body["conclusion"]
     assert body["legalBasis"]
 
@@ -94,13 +96,19 @@ def test_patch_sin_draft_404(examiner_client, exam):
 
 
 def test_regeneracion_incrementa_version(examiner_client, analyzed_exam):
-    """POST /draft dos veces -> versión 2 y autoría vuelve a IA."""
+    """POST -> PATCH -> POST -> versiones 1, 2 y 3 (P2.11: cada PATCH versiona).
+
+    Desde el hallazgo P2.11 el PATCH humano TAMBIÉN crea una versión (v2) y
+    la regeneración IA continúa la serie (v3) con autoría restablecida a IA.
+    """
     first = examiner_client.post(DRAFT_URL.format(exam_id=analyzed_exam.pk)).json()
-    examiner_client.patch(
+    edited = examiner_client.patch(
         DRAFT_URL.format(exam_id=analyzed_exam.pk), {"conclusion": "Editado"}, format="json"
-    )
+    ).json()
     second = examiner_client.post(DRAFT_URL.format(exam_id=analyzed_exam.pk)).json()
-    assert first["version"] == 1 and second["version"] == 2
+    assert first["version"] == 1
+    assert edited["version"] == 2  # cada PATCH crea versión (P2.11)
+    assert second["version"] == 3
     assert second["editedBy"] is None  # regenerada por IA
 
 

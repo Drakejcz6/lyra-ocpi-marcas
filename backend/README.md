@@ -545,3 +545,184 @@ está" cuando se opera en una intranet sin acceso directo a los contenedores:
   con dobles a nivel primitivo (cursor de BD, cliente Redis, app Celery),
   agregados ok/degradado y la matriz de autorización de `/health/full`
   (anónimo 401 · examiner/supervisor 403 · admin 200 · token válido/inválido).
+
+### 16.4 Operación de lotes: límites y presupuesto de tiempo (P2.4)
+
+Los lotes dejaron de ser "n archivos y a ver qué pasa": la frontera de
+admisión (`assert_batch_limits`, apps/batch/services.py — regla única para la
+vía multipart y la vía JSON stub) y el presupuesto de tiempo del worker
+cierran el ciclo de operación:
+
+| Límite | Default (env) | Rechazo |
+|---|---|---|
+| Cantidad de archivos | `BATCH_MAX_FILES=10` | 400 `VALIDATION` `details.reason=BATCH_TOO_MANY_FILES` |
+| Tamaño por archivo | `BATCH_MAX_FILE_MB=10` | 400 `VALIDATION` `details.reason=BATCH_FILE_TOO_LARGE` |
+| Tamaño TOTAL del lote | `BATCH_MAX_TOTAL_MB=50` | 400 `VALIDATION` `details.reason=BATCH_TOTAL_TOO_LARGE` |
+| Presupuesto de tiempo del lote | `BATCH_TASK_TIMEOUT_SECONDS=600` | soft limit capturable → lote `PARTIAL` |
+
+- El orden de validación es deliberado (barato primero): cantidad → tamaño
+  por archivo → total → magic bytes por archivo (P2.3). Un rechazo de límites
+  NO consume cuota `batch` ni crea `BatchJob`.
+- `process_batch` declara `soft_time_limit=BATCH_TASK_TIMEOUT_SECONDS`
+  (capturable: permite finalizar el lote en `PARTIAL` con detalle por
+  archivo) y `time_limit=+60` (SIGKILL del worker como último recurso).
+- **Aislamiento por archivo**: cada archivo se procesa en la sub-tarea
+  `process_batch_file` con su propio try/except — un fallo marca SOLO ese
+  ítem `FAILED` (con el mensaje en el resultado visible al frontend) y el
+  lote continúa. Estados finales: `COMPLETED` (todo bien), `FAILED`
+  (ninguno), `PARTIAL` (mezcla o timeout). Un lote `PARTIAL` es reanudable:
+  solo se reprocesan los ítems `QUEUED` que quedaron pendientes.
+- Ante timeout: los archivos no procesados quedan `FAILED` con detalle
+  `BATCH_TIMEOUT` ("Tiempo límite del lote excedido...").
+- Tests: `test_batch_exceeds_files_rejected`, `test_batch_exceeds_total_size`,
+  `test_batch_partial_on_file_error`, `test_batch_timeout_sets_partial`
+  (`apps/batch/tests/test_batch_limits.py`) + techo duro sin override en
+  `test_batch_json_path_aplica_limites_de_cantidad`.
+
+### 16.5 Retención de datos (P2.5)
+
+Política de ciclo de vida declarada en settings y aplicada por servicios
+únicos (comando de gestión y tarea de beat comparten EXACTAMENTE la misma
+lógica, de modo que lo que el operador prueba a mano es lo que corre semanal):
+
+| Dato | Ventana (env) | Acción al vencer | ¿Se borra? |
+|---|---|---|---|
+| `Feedback` ya usado en entrenamiento | `RETENTION_FEEDBACK_DAYS=1825` (5 años) | ANONIMIZACIÓN: `justification -> "[purged]"` + marca `anonymized_at` | NO (se conservan agregados y trazabilidad; minimización de PII) |
+| `Feedback` aún NO usado en entrenamiento | — | se conserva COMPLETO (puede alimentar el próximo batch) | NO |
+| `AuditEvent` | `RETENTION_AUDIT_EVENT_DAYS=None` | la ventana SE IGNORA con advertencia (append-only por diseño; hallazgo 3) | NUNCA |
+| `BatchJob` terminales | `RETENTION_BATCH_RESULTS_DAYS=90` | eliminación del resultado operacional (los Exámenes creados por el lote son registros de negocio y no se tocan) | SÍ |
+
+- Comando SEGURO POR DEFECTO: `manage.py purge_old_feedback` sin flags solo
+  INFORMA (`dry_run` con reporte JSON `PurgeReport`); la ejecución real exige
+  `--no-dry-run`. Ídem `purge_old_batch_results`.
+- Toda purga real genera el `AuditEvent` de registro
+  (`FEEDBACK_RETENTION_PURGED` / `BATCH_RESULTS_PURGED`) en la MISMA
+  transacción: la auditoría registra la purga, jamás la sufre.
+- Beat semanal (domingo 03:30/03:45, hora `America/Havana`):
+  `purge-feedback-retention` y `purge-batch-results` en `CELERY_BEAT_SCHEDULE`.
+- Tests: `test_purge_feedback_old` (dry-run + real + idempotencia),
+  `test_purge_does_not_touch_recent`, `test_purge_never_deletes_audit`
+  (fija incluso `RETENTION_AUDIT_EVENT_DAYS=1` "peligroso" para probar que se
+  ignora), `test_purge_comando_gestion_dry_run_por_defecto`
+  (`apps/feedback/tests/test_retention.py`); `test_purge_batch_results_dry_run_y_real`,
+  `test_purge_batch_no_toca_examenes_de_negocio`
+  (`apps/batch/tests/test_batch_retention.py` — los Exámenes del lote
+  persisten: son registro de negocio).
+
+### 16.6 Alertas operativas de despliegue abortado (P2.6)
+
+Cuando la guardia de F1 (regla 4) aborta el despliegue de un modelo
+reentrenado, la alerta YA no vive solo en la tabla: se notifica por tres
+canales best-effort (`notify_retrain_aborted`,
+apps/admin_ops/services.py) DESPUÉS de persistir el `AuditEvent` (primero la
+evidencia, luego la notificación):
+
+1. **Log estructurado** (siempre): UNA línea JSON `WARNING` con
+   `event=MODEL_DEPLOY_ABORTED`, `retrain_job_id`, `new_f1`, `threshold` —
+   consumible por Loki/ELK (query sugerida en DEPLOYMENT §5.2).
+2. **Email** a `ADMIN_ALERT_EMAIL` (si está configurado; SMTP en producción,
+   console en dev) con asunto `[OCPI] Despliegue de modelo abortado (...)`.
+3. **Webhook** POST JSON a `ADMIN_ALERT_WEBHOOK` (si está configurado; timeout
+   5 s; para Slack/Teams puede requerirse el adaptador `{"text": ...}`).
+
+- **Idempotencia**: el envío se RECLAMA con un UPDATE condicional atómico
+  (`status=ABORTED AND alert_sent_at IS NULL -> alert_sent_at=now`,
+  campo `RetrainJob.alert_sent_at`, migración `0003`). Un reintento del task
+  o una doble llamada nunca duplican la alerta; un fallo de canal se registra
+  como `WARNING` `event=ALERT_SEND_FAILED` y NO revierte el estado.
+- Tests: `test_alert_email_on_aborted_retrain` (backend locmem),
+  `test_alert_not_sent_on_success`, `test_alert_idempotent`,
+  `test_alert_canal_email_silencioso_si_smtp_falla` y la integración con la
+  tarea `retrain_model` con guardia F1 forzada
+  (`apps/admin_ops/tests/test_retrain_alerts.py`).
+
+## 17. Coherencia backend ↔ frontend (hallazgos P2 cerrados)
+
+### 17.1 Estados del modelo visibles y orden de lectura (P2.7)
+
+El ciclo de vida `ACTIVE | SHADOW | ARCHIVED` de `ModelVersion` ahora es
+explícito de punta a punta:
+
+- El serializer declara `status` como `ChoiceField` sobre `VersionStatus`:
+  el schema OpenAPI genera el enum `ModelVersionStatusEnum` (antes era un
+  `string` libre; el frontend ya tipaba la unión `ModelVersionStatus` — ahora
+  contrato y tipo coinciden EXACTAMENTE). `metrics` seguía expuesto: el
+  operador compara la candidata SHADOW contra la ACTIVE antes de activar.
+- `GET /admin/model-versions` devuelve las versiones ordenadas **ACTIVE
+  primero, luego SHADOW, al final ARCHIVED** (fecha desc dentro de cada
+  grupo) vía el selector `list_versions` — el panel admin consume el orden
+  del backend tal cual (el re-orden por fecha del cliente se eliminó: ver
+  primero la versión en producción y sus candidatas).
+- Cambio SIN ruptura: los valores en runtime no cambian; solo se restringe el
+  schema y se ordena la lectura. Tests: `test_model_versions_returns_shadow`,
+  `test_model_versions_ordering`, `test_model_versions_orden_en_selector_sin_api`
+  (`apps/model_registry/tests/test_model_versions_visibility.py`).
+
+### 17.2 Peso de muestreo del aprendizaje activo configurable (P2.8)
+
+Los pesos `3x / 1x` del fine-tuning estaban HARDCODEADOS en
+`StubAIEngine.sampling_weight`: ahora son settings leídos en cada llamada.
+
+| Setting (env) | Default | Aplica a |
+|---|---|---|
+| `AI_FEEDBACK_NEGATIVE_WEIGHT` | `3.0` | feedback `CORRECT` / `REJECT` |
+| `AI_FEEDBACK_POSITIVE_WEIGHT` | `1.0` | feedback `ACCEPT` y tipos desconocidos |
+
+- El contrato de integración del motor real (docs/REAL_AI_ENGINE.md y la
+  docstring de `AIEngine`) obliga a `RealAIEngine` a leer los MISMOS settings:
+  cambiar `AI_ENGINE_CLASS` no debe alterar el balance del dataset.
+- La nota de auditoría del entrenamiento reporta el peso vigente desde
+  settings (no un "3x" fijo). Tests: `test_sampling_weight_from_settings`
+  (override) y `test_sampling_weight_feedback_negativo_pesa_3x`
+  (`apps/ai_engine/tests/test_stub.py`).
+
+### 17.3 Ciclo de vida del dictamen: reglas de edición concretas (P2.11)
+
+El PATCH `/exams/{id}/draft` dejó de ser ambiguo; las reglas viven en
+`dictamen/services.py` (vistas solo orquestan HTTP):
+
+| Situación | Resultado |
+|---|---|
+| Examen en revisión (`IN_ANALYSIS`, `AI_COMPLETED`, `IN_REVIEW`, `OBSERVED`) | `200` — edición permitida (flujo del frontend intacto) |
+| Examen decidido (`APPROVED` / `REJECTED` por ACCEPT/REJECT) o borrador congelado | `409` `CONFLICT` `details.reason=DRAFT_LOCKED` |
+| Decision ACCEPT/REJECT registrada | el borrador se CONGELA (`is_frozen=True`) en la MISMA transacción de la decisión (sin ventana editable) |
+| Decision CORRECT (vuelve a `IN_REVIEW`) | NO congela: el dictamen sigue vivo |
+| POST (regenerar) sobre examen decidido | `409` `DRAFT_LOCKED` (ídem) |
+
+- **Versionado con historial**: CADA PATCH incrementa `version` y archiva el
+  contenido EXACTO de cada versión en la tabla nueva `DraftDictamenRevision`
+  (inmutable, UNIQUE (exam, version), migración
+  `0002_draftdictamen_is_frozen_draftdictamenrevision`) — v1 IA, v2..vN
+  humanas. Consulta vía Django admin (solo lectura); sin endpoints nuevos
+  (cambio aditivo).
+- **Campo aditivo del contrato**: `DraftDictamen.isFrozen` (boolean) en la
+  respuesta de POST/PATCH — el frontend deshabilita el formulario y muestra
+  el aviso "Dictamen congelado" (`dictamen-tab.tsx`); el backend responde
+  `409 DRAFT_LOCKED` como defensa de último recurso. openapi.yaml y tipos TS
+  regenerados.
+- Nota de mapeo del hallazgo: los estados del enunciado (EN_ANALISIS,
+  EN_REVISION / APROBADA, DENEGADA, ARCHIVADA) corresponden en este dominio a
+  `IN_ANALYSIS/IN_REVIEW` y `APPROVED/REJECTED`; `ARCHIVADA` no existe como
+  estado de examen (los registros de negocio no se archivan — la retención es
+  la política §16.5).
+- Tests: `test_patch_draft_allowed_in_revision`,
+  `test_patch_draft_locked_after_decision`,
+  `test_patch_draft_locked_after_reject_decision`,
+  `test_patch_draft_creates_version`, `test_decision_correct_no_congela`,
+  `test_regeneracion_archiva_historia_y_sigue_versionando`
+  (`apps/dictamen/tests/test_draft_rules.py`).
+
+### 17.4 Paginación de usuarios explícita (P2.12)
+
+`GET /api/v1/users` ya devolvía `Paginated<User>` (el contrato del frontend
+tipa `Promise<Paginated<User>>`), pero por el default GLOBAL de DRF — un
+accidente de configuración, no una decisión. Ahora:
+
+- `UserViewSet.pagination_class = DefaultPagination` explícito (page/pageSize,
+  page_size 20, máx 200): la forma `{count, next, previous, results}` queda
+  anclada a la vista y coherente con exams y audit-logs. `openapi.yaml` ya
+  declaraba `PaginatedUserList` — sin ruptura.
+- Página fuera de rango → `404 NOT_FOUND` (documentado en el schema).
+- Tests: `test_users_paginated_shape`, `test_users_page_size_respected`,
+  `test_users_paginated_busqueda_conserva_forma`
+  (`apps/accounts/tests/test_users_pagination.py`).

@@ -27,9 +27,16 @@ from apps.ai_engine.interfaces import (
 from apps.ai_engine.registry import get_ai_engine
 from apps.audit.services import AuditAction, record_audit_event
 from apps.common.exceptions import ApiError, business_conflict
-from apps.dictamen.models import DraftDictamen, GeneratedBy, Recommendation
+from apps.dictamen.models import (
+    DraftDictamen,
+    DraftDictamenRevision,
+    GeneratedBy,
+    Recommendation,
+    RevisionOrigin,
+)
 from apps.distinctiveness.models import DistinctivenessResult as DistinctivenessRecord
 from apps.documents.models import PowerValidation
+from apps.exams.models import ExamStatus
 from apps.interference.models import Interference
 from apps.niza.models import NizaValidation
 
@@ -40,6 +47,74 @@ if TYPE_CHECKING:
 ANALYSIS_INCOMPLETE_MESSAGE = (
     "El análisis de IA no está completo. Ejecute el análisis antes de generar el dictamen."
 )
+
+# Estados que CONGELAN el dictamen (hallazgo P2.11): tras una decisión
+# terminal el borrador es evidencia legal y no admite más ediciones. Mapeo
+# del hallazgo (APROBADA, DENEGADA, ARCHIVADA) a este dominio: APPROVED y
+# REJECTED son los estados terminales producidos por decisiones ACCEPT/
+# REJECT; ARCHIVADA no existe en ExamStatus (equivalente operativo: una
+# versión ARCHIVED del modelo no afecta al examen). Los estados no
+# terminales con análisis (IN_ANALYSIS, AI_COMPLETED, IN_REVIEW, OBSERVED)
+# permanecen editables para no romper el flujo del frontend
+# (análisis -> borrador -> edición -> decisión).
+DRAFT_LOCKED_STATUSES: frozenset[str] = frozenset({ExamStatus.APPROVED, ExamStatus.REJECTED})
+DRAFT_LOCKED_MESSAGE = (
+    "El dictamen está congelado: el examen tiene una decisión final registrada "
+    "y el borrador no admite más ediciones (integridad del dictamen emitido)."
+)
+
+
+def _assert_draft_unlocked(exam: Exam, draft: DraftDictamen | None = None) -> None:
+    """Guardia de ciclo de vida (hallazgo P2.11): 409 DRAFT_LOCKED.
+
+    Congela la edición/regeneración cuando el examen está en estado terminal
+    (APPROVED/REJECTED por una decisión ACCEPT/REJECT) o cuando el borrador
+    ya fue marcado congelado (`is_frozen=True`, seteado en la MISMA
+    transacción que la decisión, servicio `freeze_draft_for_decision`).
+    """
+    if exam.status in DRAFT_LOCKED_STATUSES or (draft is not None and draft.is_frozen):
+        raise business_conflict(DRAFT_LOCKED_MESSAGE, "DRAFT_LOCKED")
+
+
+def _snapshot_revision(draft: DraftDictamen) -> DraftDictamenRevision:
+    """Archiva el contenido ACTUAL del borrador como revisión inmutable.
+
+    Idempotente vía UNIQUE (exam, version): archivar dos veces la misma
+    versión es una operación nula (get_or_create), lo que permite llamarlo
+    tanto al generar (v IA) como antes/después de cada PATCH (v humanas) sin
+    duplicar historial. Los borradores PREVIOS a esta función quedan
+    backfilled en su primer PATCH (la versión antigua se archiva antes de
+    aplicarse los cambios).
+    """
+    origin = (
+        RevisionOrigin.HUMANO if draft.generated_by == GeneratedBy.HUMANO else RevisionOrigin.IA
+    )
+    revision, _ = DraftDictamenRevision.objects.get_or_create(
+        exam=draft.exam,
+        version=draft.version,
+        defaults={
+            "conclusion": draft.conclusion,
+            "legal_basis": list(draft.legal_basis or []),
+            "analysis": draft.analysis or "",
+            "recommendation": draft.recommendation,
+            "confidence": draft.confidence,
+            "origin": origin,
+            "edited_by": draft.edited_by,
+        },
+    )
+    return revision
+
+
+def freeze_draft_for_decision(exam: Exam) -> bool:
+    """Congela el borrador tras una decisión terminal (hallazgo P2.11).
+
+    Llamado por `apps.decisions.services._persist_decision` DENTRO de la
+    transacción de la decisión: la congelación es atómica con la transición
+    de estado del examen (nunca hay una ventana con decisión registrada y
+    borrador editable). Devuelve True si existía borrador y quedó congelado.
+    """
+    updated = DraftDictamen.objects.filter(exam=exam).update(is_frozen=True)
+    return updated > 0
 
 
 def build_bundle(exam: Exam) -> AnalysisBundle:
@@ -146,15 +221,20 @@ def generate_draft(exam: Exam, user: User | None, request: Any = None) -> DraftD
     """Genera (o regenera) el borrador del dictamen con el motor de IA.
 
     Regenerar incrementa la versión y restablece la autoría a IA; registra
-    el evento de auditoría DRAFT_GENERATED.
+    el evento de auditoría DRAFT_GENERATED. Guardia de ciclo de vida (P2.11):
+    si el examen está decidido (APPROVED/REJECTED) o el borrador congelado,
+    NO se regenera (409 DRAFT_LOCKED). Cada versión generada queda archivada
+    en DraftDictamenRevision.
     """
     from apps.exams.services import build_engine_context  # import diferido (app exams)
+
+    previous = DraftDictamen.objects.filter(exam=exam).first()
+    _assert_draft_unlocked(exam, previous)
 
     ctx = build_engine_context(exam)
     bundle = build_bundle(exam)
     result = get_ai_engine().draft_dictamen(ctx, bundle)
 
-    previous = DraftDictamen.objects.filter(exam=exam).order_by("-version").first()
     version = previous.version + 1 if previous else 1
     instance, _ = DraftDictamen.objects.update_or_create(
         exam=exam,
@@ -168,8 +248,10 @@ def generate_draft(exam: Exam, user: User | None, request: Any = None) -> DraftD
             "generated_by": GeneratedBy.IA,
             "edited_at": None,
             "edited_by": None,
+            "is_frozen": False,
         },
     )
+    _snapshot_revision(instance)
     record_audit_event(
         action=AuditAction.DRAFT_GENERATED,
         resource_type="exam",
@@ -197,17 +279,29 @@ def _get_payload_value(payload: dict, *keys: str) -> Any:
 def update_draft(
     exam: Exam, payload: dict, user: User | None, request: Any = None
 ) -> DraftDictamen:
-    """Aplica la edición humana del borrador y audita el cambio.
+    """Aplica la edición humana del borrador con reglas de ciclo de vida (P2.11).
 
-    Acepta claves snake_case o camelCase (legal_basis | legalBasis) porque el
-    parser camelCase y/o el serializador pueden entregar cualquiera de las dos.
+    Reglas: (1) el examen debe estar en estado editable (no APPROVED/
+    REJECTED, ver `DRAFT_LOCKED_STATUSES`) y el borrador no congelado, si no
+    409 DRAFT_LOCKED; (2) CADA PATCH crea una NUEVA versión (version += 1) y
+    archiva el contenido anterior en `DraftDictamenRevision` (historial
+    completo, incluida la versión que nace de este PATCH); (3) la edición se
+    audita (DRAFT_EDITED) en la misma transacción. Acepta claves snake_case
+    o camelCase (legal_basis | legalBasis) porque el parser camelCase y/o el
+    serializador pueden entregar cualquiera de las dos.
     """
     try:
-        instance = DraftDictamen.objects.get(exam=exam)
+        instance = DraftDictamen.objects.select_for_update().get(exam=exam)
     except DraftDictamen.DoesNotExist:
         raise ApiError(
             "NOT_FOUND", "No existe borrador. Genere el dictamen primero.", 404
         ) from None
+
+    _assert_draft_unlocked(exam, instance)
+
+    # Historial: la versión VIGENTE hasta ahora se archiva antes de mutarla
+    # (idempotente: si ya está archivada no se duplica).
+    _snapshot_revision(instance)
 
     conclusion = _get_payload_value(payload, "conclusion")
     if conclusion is not _MISSING:
@@ -222,10 +316,15 @@ def update_draft(
     if recommendation is not _MISSING:
         instance.recommendation = recommendation
 
+    instance.version += 1  # cada PATCH crea una nueva versión (P2.11)
     instance.generated_by = GeneratedBy.HUMANO
     instance.edited_at = timezone.now()
     instance.edited_by = user
     instance.save()
+
+    # La nueva versión también queda archivada: el historial contiene el
+    # contenido EXACTO de todas las versiones que existieron.
+    _snapshot_revision(instance)
 
     record_audit_event(
         action=AuditAction.DRAFT_EDITED,

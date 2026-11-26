@@ -333,6 +333,16 @@ AI_ENGINE_CLASS = env("AI_ENGINE_CLASS", default="apps.ai_engine.stub.StubAIEngi
 AI_ENGINE_ALLOWLIST_OVERRIDE = env.list("AI_ENGINE_ALLOWLIST_OVERRIDE", default=[])
 AI_STUB_LATENCY = env.float("AI_STUB_LATENCY", default=0.15)
 
+# Pesos del aprendizaje activo (hallazgo P2.8): el feedback NEGATIVO
+# (CORRECT/REJECT del examinador) pesa más que el positivo (ACCEPT) en la
+# construcción del dataset de fine-tuning. Antes estaban 3x/1x HARDCODEADOS
+# en StubAIEngine.sampling_weight: ahora son configurables por entorno y la
+# convención contractual es que TODO motor (Stub y Real, docs/
+# REAL_AI_ENGINE.md) los lea de AQUÍ para que el balance del dataset no
+# dependa de la implementación elegida vía AI_ENGINE_CLASS.
+AI_FEEDBACK_NEGATIVE_WEIGHT = env.float("AI_FEEDBACK_NEGATIVE_WEIGHT", default=3.0)
+AI_FEEDBACK_POSITIVE_WEIGHT = env.float("AI_FEEDBACK_POSITIVE_WEIGHT", default=1.0)
+
 # ------------------------------------------------- cifrado de PII (AES-256) --
 # Clave urlsafe de 32 bytes para AESGCM (ver apps/common/crypto.py).
 PII_ENCRYPTION_KEY = env("PII_ENCRYPTION_KEY", default="")

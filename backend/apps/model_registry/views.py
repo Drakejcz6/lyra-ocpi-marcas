@@ -14,21 +14,26 @@ from apps.common.idempotency import (
 )
 from apps.common.permissions import IsAdmin, IsSupervisorOrAdmin
 from apps.common.schema import ApiErrorSerializer
-from apps.model_registry.models import ModelVersion
+from apps.model_registry.selectors import list_versions
 from apps.model_registry.serializers import ModelVersionSerializer
 from apps.model_registry.services import rollback_to_version
 
 
 class ModelVersionsListView(generics.ListAPIView):
-    """GET /admin/model-versions -> ModelVersion[] sin paginar (-trainedAt)."""
+    """GET /admin/model-versions -> ModelVersion[] sin paginar.
+
+    Orden del contrato (hallazgo P2.7): ACTIVE primero, luego SHADOW y al
+    final ARCHIVED; dentro de cada grupo por fecha de entrenamiento desc.
+    La lógica vive en el selector `list_versions` (apps/model_registry/
+    selectors.py); la vista solo orquesta HTTP.
+    """
 
     permission_classes = [IsAuthenticated, IsSupervisorOrAdmin]
     pagination_class = None
     serializer_class = ModelVersionSerializer
 
-    def get_queryset(self):
-        """Versiones ordenadas de más nueva a más antigua."""
-        return ModelVersion.objects.all().order_by("-trained_at")
+    def get_queryset(self):  # type: ignore[no-untyped-def]
+        return list_versions()
 
 
 class RollbackView(APIView):

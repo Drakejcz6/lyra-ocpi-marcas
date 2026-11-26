@@ -3,6 +3,11 @@
 /**
  * Página de Versiones del modelo (solo Administrador): historial de modelos
  * entrenados con activación/rollback protegido por confirmación.
+ *
+ * Orden de lectura (hallazgo P2.7): el backend devuelve las versiones ya
+ * ordenadas ACTIVE -> SHADOW -> ARCHIVED (por fecha desc dentro de cada
+ * grupo, selector `list_versions`); el cliente lo respeta tal cual para que
+ * el operador vea primero la versión en producción y sus candidatas SHADOW.
  */
 import { useMemo, useState } from 'react';
 import type { ColumnDef } from '@tanstack/react-table';
@@ -31,11 +36,6 @@ export function ModelVersionsPage() {
   const { data, isLoading, isError, error, refetch } = useModelVersions();
   const rollback = useRollbackVersion();
   const [rollbackTarget, setRollbackTarget] = useState<ModelVersion | null>(null);
-
-  const sortedVersions = useMemo(
-    () => [...(data ?? [])].sort((a, b) => new Date(b.trainedAt).getTime() - new Date(a.trainedAt).getTime()),
-    [data],
-  );
 
   const columns = useMemo<ColumnDef<ModelVersion, unknown>[]>(
     () => [
@@ -124,13 +124,13 @@ export function ModelVersionsPage() {
 
       <DataTable
         columns={columns}
-        data={sortedVersions}
+        data={data ?? []}
         isLoading={isLoading}
         error={isError ? normalizeError(error).message : null}
         onRetry={() => void refetch()}
         emptyTitle="Sin versiones del modelo"
         emptyDescription="Aún no se ha entrenado ninguna versión del modelo de IA."
-        hidePagination={sortedVersions.length <= 10}
+        hidePagination={(data?.length ?? 0) <= 10}
       />
 
       <p role="note" className="text-xs text-muted-foreground">

@@ -375,3 +375,65 @@ docker compose up -d          # entrypoint aplica migraciones automáticamente
 
 Rollback de la app: redeploy de la imagen anterior; el rollback del MODELO se hace
 desde el frontend (ADMIN → versiones → rollback) con la guardia de F1 del backend.
+
+### 5.2 Alertas operativas: ADMIN_ALERT_EMAIL y webhook (hallazgo P2.6)
+
+Cuando la guardia de F1 aborta el despliegue de un modelo reentrenado
+(`RetrainJob.status=ABORTED`), el backend notifica por hasta tres canales
+best-effort (log JSON + email + webhook) con idempotencia garantizada por el
+campo `RetrainJob.alert_sent_at` (migración `0003`): reintentos del task o
+doble ejecución NUNCA duplican la alerta.
+
+**Variables (`.env` / docker-compose):**
+
+```bash
+# Email del operador (obligatorio para el canal email; default admin@ocpi.cu).
+ADMIN_ALERT_EMAIL=admin@ocpi.cu
+# Webhook opcional (Slack/Teams/Telegram bridge). Vacío => canal desactivado.
+ADMIN_ALERT_WEBHOOK=
+# SMTP real en producción (en dev el backend console imprime el email).
+EMAIL_HOST=correo.ocpi.cu
+EMAIL_PORT=587
+EMAIL_HOST_USER=ocpi-alertas
+EMAIL_HOST_PASSWORD=********   # SecretManager / .env con permisos 600
+EMAIL_USE_TLS=true
+DEFAULT_FROM_EMAIL=ocpi@ocpi.cu
+```
+
+**Adaptador Slack/Teams:** el cuerpo del webhook es el JSON genérico
+`{"event": "MODEL_DEPLOY_ABORTED", "retrain_job_id": ..., "new_f1": ...,
+"threshold": ...}`. Los incoming webhooks de Slack/Teams esperan
+`{"text": "..."}`: coloque un bridge (p. ej. una función serverless o un
+`curl` intermedio) que envuelva el payload, o configure el adaptador en el
+propio gateway del webhook. El envío es POST con timeout de 5 s; un fallo de
+red se registra como `WARNING event=ALERT_SEND_FAILED` y no revierte el job.
+
+**Cómo probar las alertas (sin esperar un aborto real):**
+
+```bash
+# 1. En dev (EMAIL_BACKEND console): forzar un RetrainJob ABORTED y reclamar la alerta.
+docker compose exec web python manage.py shell -c "
+from apps.admin_ops.models import RetrainJob, RetrainStatus
+from apps.admin_ops.services import notify_retrain_aborted
+job = RetrainJob.objects.create(trigger='MANUAL', status=RetrainStatus.ABORTED,
+                                 error_message='prueba de alerta')
+print('enviada:', notify_retrain_aborted(retrain_job_id=str(job.pk), new_f1=0.72, threshold=0.76))
+"
+#    Esperado en stdout: 'enviada: True' + el email impreso por el backend console.
+# 2. Segunda llamada con el MISMO job: 'enviada: False' (idempotencia por alert_sent_at).
+
+# 3. En producción (SMTP real), ídem con ALERTA dirigida a ADMIN_ALERT_EMAIL;
+#    verificar la recepción y la línea JSON en los logs del worker:
+docker compose logs worker | grep 'MODEL_DEPLOY_ABORTED'
+```
+
+**Consumo desde monitoreo (Loki/ELK):** alerta sobre la línea
+`{job="ocpi-worker"} |= "MODEL_DEPLOY_ABORTED"` ( WARNING ). El log estructurado
+emite UNA línea JSON por alerta; `ALERT_SEND_FAILED` indica que un canal
+(email/webhook) falló — revisar SMTP o el endpoint del webhook.
+
+**Prueba end-to-end del aborto (guardia de F1) en un entorno de staging:**
+disparar `POST /api/v1/admin/retrain` con una versión ACTIVE cuyo
+`metrics.f1` sea notablemente superior al de la nueva simulación es
+determinista vía la semilla del job; la forma controlada es el snippet del
+punto 1 (el mismo servicio `notify_retrain_aborted` que invoca la tarea).
