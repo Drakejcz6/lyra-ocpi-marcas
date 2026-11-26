@@ -118,7 +118,9 @@ export function useJobStatus(jobId: string | null, onDone?: (result: JobStatus) 
 
 function invalidateExam(client: ReturnType<typeof useQueryClient>, examId: string) {
   void client.invalidateQueries({ queryKey: queryKeys.exams.all });
-  void client.invalidateQueries({ queryKey: queryKeys.dashboard.metrics });
+  // La decisión cambia el estado del examen -> invalida el resumen agregado
+  // del panel (el backend, en paralelo, borra su cache Redis dashboard:summary).
+  void client.invalidateQueries({ queryKey: queryKeys.dashboard.summary });
 }
 
 export function useStartAnalysis(examId: string) {
@@ -128,6 +130,8 @@ export function useStartAnalysis(examId: string) {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.exams.detail(examId) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.exams.list() });
+      // El análisis mueve el examen a IN_ANALYSIS: el resumen del panel cambia.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard.summary });
     },
     onError: (error) => toast.error(normalizeError(error).message),
   });

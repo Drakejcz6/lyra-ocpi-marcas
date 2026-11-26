@@ -53,7 +53,7 @@ export function ExamDetailPage({ examId }: { examId: string }) {
     if (!activeJobId) return;
     if (jobStatus === 'DONE') {
       void queryClient.invalidateQueries({ queryKey: queryKeys.exams.all });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard.metrics });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard.summary });
       toast.success(`Análisis completado. Confianza IA: ${jobResult?.aiConfidence ?? '—'}%`);
     }
     if (jobStatus === 'FAILED') {

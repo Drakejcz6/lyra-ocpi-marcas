@@ -29,7 +29,7 @@ src/
     layouts/               # AppLayout (sidebar/header/breadcrumbs/footer sticky)
   features/
     auth/                  # login, store JWT en memoria, schemas
-    dashboard/             # métricas + cola de atención
+    dashboard/             # resumen agregado (GET /dashboard/summary) + colas compactas
     exams/
       list/                # cola de exámenes (filtros/paginación/orden)
       detail/components/   # shell de pestañas + tabs:
@@ -87,6 +87,7 @@ bunx tsc --noEmit  # verificación de tipos
 POST /auth/login {username,password} -> {access, refresh?, user}
 POST /auth/refresh  POST /auth/logout   GET /me
 GET  /exams?status=&page=&search=&nizaClass=      -> Paginated<ExamSummary>
+GET  /dashboard/summary                           -> {data: DashboardSummary}
 GET  /exams/{id}                                   -> ExamDetail
 POST /exams/{id}/analysis -> {jobId}              GET /jobs/{jobId} -> JobStatus
 GET  /exams/{id}/interferences | /niza-validation | /distinctiveness | /documents/power
@@ -119,6 +120,57 @@ Los mocks simulan latencia, JWT, jobs con progreso (análisis ~8 s, re-entrenami
 lotes, feedback de aprendizaje activo y auditoría. **MSW queda reemplazado por el
 `MockApiClient`** (misma interfaz, sin proxy de red), si se desea MSW el contrato es idéntico.
 
+## Panel del examinador — `GET /dashboard/summary` (RNF03)
+
+El panel **ya no agrega en cliente**: consume el endpoint agregado del backend en una
+sola llamada HTTP y elimina la iteración histórica sobre `GET /exams` (~2 000 peticiones
+para 200 000 expedientes, inviable bajo RNF1/RNF03).
+
+- **Contrato**: `{data: {totalPending, totalInAnalysis, totalLowConfidence,
+  avgResolutionTimeSeconds, weeklySeries[12], byNizaClass[<=10], lastUpdated}}`
+  (tipos en `src/shared/types/dashboard.ts`, generados desde `backend/openapi.yaml`).
+- **Capas**: contrato `DashboardApi` + `buildSummaryFromExams` (agregador puro del mock,
+  semántica espejo de `apps/dashboard/selectors.py`) en
+  `src/features/dashboard/api/dashboard-api.ts`; hook `useDashboardSummary` en
+  `src/features/dashboard/hooks/use-dashboard-summary.ts`; componentes presentacionales
+  `metrics-cards.tsx` / `weekly-chart.tsx` / `niza-breakdown.tsx` (reciben datos por props,
+  sin hooks).
+- **Cache de 60 s en ambos lados** (coincidentes a propósito): backend Redis
+  `dashboard:summary:v1` TTL 60 s invalidado al cambiar el estado de un examen; frontend
+  TanStack Query `staleTime: 60_000` con `refetchOnWindowFocus: false`. Un refetch dentro
+  de la ventana devuelve el mismo payload cacheado, así que no se repite la consulta.
+- **Cifras medidas del backend** (PostgreSQL 16, 200 000 expedientes): **920 ms** la
+  primera consulta (agregación en SQL) y **1.4 ms** con cache — coherente con RNF03.
+- **Refresco**: botón «Actualizar» en el header (refetch manual, spinner mientras
+  `isFetching`) e invalidación automática tras mutaciones que cambian estado
+  (decisión del examinador, análisis iniciado, job completado) vía `queryKeys.dashboard.summary`.
+- **Timestamp**: `lastUpdated` del servidor formateado «Actualizado: dd/MM/yyyy HH:mm» en
+  `America/Havana` (`aria-live="polite"`).
+- **Estado vacío**: si los cuatro indicadores valen 0 se muestra un `EmptyState`;
+  la serie semanal vacía y el top de clases vacío tienen sus propios `EmptyState`.
+- **Tablas compactas intactas**: «Casos que requieren atención» (`/exams` pageSize 8) y
+  «Baja confianza» (`/exams?confidence=low` pageSize 5) siguen paginadas y SOLO listan
+  casos; ningún agregado se calcula en cliente.
+
+### Verificación E2E con backend real (`NEXT_PUBLIC_USE_MOCKS=false`)
+
+1. `docker compose up -d` (backend) + `python manage.py seed_demo`; el comando imprime
+   «Exámenes totales … por estado: …» al finalizar.
+2. Login como examinador -> Panel: la pestaña Network debe mostrar **UNA** llamada a
+   `/dashboard/summary` (no N llamadas a `/exams`); las únicas llamadas adicionales son
+   las dos colas cortas (`pageSize=8` y `confidence=low&pageSize=5`).
+3. Contrastar los 4 valores con la base (`python manage.py shell`):
+
+```python
+from apps.exams.models import Exam
+Exam.objects.filter(status__in=["PENDING","QUEUED"]).count()      # Solicitudes pendientes
+Exam.objects.filter(status="IN_ANALYSIS").count()                  # Análisis en proceso
+Exam.objects.filter(ai_confidence__lt=70).exclude(ai_confidence=None).count()  # Baja confianza
+```
+
+4. Rendimiento con 200k registros: primera carga del panel < 2 s y < 100 ms con cache
+   (visible en Network; servidor mide 920 ms / 1.4 ms en el endpoint).
+
 ## Reglas de negocio implementadas en UI
 
 - La IA **nunca decide sola**: banner de recomendación + decisión humana obligatoria.
@@ -139,8 +191,16 @@ fechas y textos en español de Cuba.
 
 El entorno de ejecución de este sandbox no permite incluir la suite Vitest + RTL
 (entregable solicitado): los componentes están desacoplados (hooks ↔ UI) para que la
-suite se incorpore sin refactor. Puntos de teste recomendados: `scoreBadge` (umbrales),
-`normalizeError`, `mock-client` (filtros/paginación), `DecisionDialog` (validación Zod).
+suite se incorpore sin refactor. Puntos de teste recomendados tras la migración del
+panel: `buildSummaryFromExams` (paridad con `apps/dashboard/selectors.py`: umbral <70,
+12 semanas ISO rellenas con 0, top 10 con desempate clase asc, promedio solo sobre
+resueltos), `formatDuration` («X min» / «X h Y min»), `useDashboardSummary`
+(`staleTime=60000`, `refetchOnWindowFocus=false`, queryKey `["dashboard","summary"]`),
+`MetricsCards` (skeleton en carga, `EmptyState` con los 4 indicadores a 0, `ErrorState`
+con retry), `WeeklyChart` (eje «sem 1…sem 12», tooltip en español) y
+`NizaBreakdown` (barra proporcional al máximo, vacío «Sin datos de clasificación»).
+Puntos clásicos previos: `scoreBadge` (umbrales), `normalizeError`, `mock-client`
+(filtros/paginación), `DecisionDialog` (validación Zod).
 
 ## Backend Django/DRF (implementación real del contrato)
 

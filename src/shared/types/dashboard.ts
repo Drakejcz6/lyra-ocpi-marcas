@@ -10,7 +10,8 @@
  *
  * NOTA: este endpoint responde envuelto en { data: DashboardSummary } (sobre
  * DashboardSummaryEnvelope); el resto de la API mantiene su shape directo.
- * Aún no se consume: queda listo para el hook `useDashboardSummary`.
+ * Se consume vía `useDashboardSummary` (features/dashboard) a través del
+ * contrato `DashboardApi` (features/dashboard/api/dashboard-api.ts).
  */
 
 /** Punto de la serie semanal (últimas 12 semanas ISO). */

@@ -55,6 +55,21 @@ export function formatPercent(value: number, fractionDigits = 0): string {
   return `${value.toFixed(fractionDigits)}%`;
 }
 
+/**
+ * Duración legible en español a partir de segundos: "X min" o "X h Y min".
+ * Contrato del dashboard: `avgResolutionTimeSeconds` llega en segundos y 0
+ * significa "sin exámenes resueltos" (no se muestra "menos de 1 min").
+ */
+export function formatDuration(totalSeconds: number): string {
+  if (!Number.isFinite(totalSeconds) || totalSeconds <= 0) return '0 min';
+  const minutes = Math.round(totalSeconds / 60);
+  if (minutes < 1) return 'menos de 1 min';
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  if (hours === 0) return `${minutes} min`;
+  return rest === 0 ? `${hours} h` : `${hours} h ${rest} min`;
+}
+
 /** Nombre completo de un usuario. */
 export function fullName(user: { firstName: string; lastName: string }): string {
   return `${user.firstName} ${user.lastName}`.trim();

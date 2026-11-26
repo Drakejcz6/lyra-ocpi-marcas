@@ -3,7 +3,6 @@ import type {
   AuditLogParams,
   BatchStatus,
   CreateUserPayload,
-  DashboardMetrics,
   DecisionPayload,
   DraftDictamen,
   DraftUpdatePayload,
@@ -26,6 +25,7 @@ import type {
   UpdateUserPayload,
   User,
 } from '@/shared/types';
+import type { DashboardApi } from '@/features/dashboard/api/dashboard-api';
 
 /**
  * Contrato único de API del sistema OCPI.
@@ -77,9 +77,12 @@ export interface ApiClient {
     feedback(id: string, payload: FeedbackPayload, options: IdempotencyOptions): Promise<{ ok: boolean }>;
     audit(id: string): Promise<AuditEvent[]>;
   };
-  dashboard: {
-    metrics(): Promise<DashboardMetrics>;
-  };
+  /**
+   * Resumen agregado del panel: GET /dashboard/summary (RNF03).
+   * El contrato `DashboardApi` vive en features/dashboard/api (import type,
+   * sin dependencia de ejecución shared -> feature).
+   */
+  dashboard: DashboardApi;
   glossary: {
     search(q: string): Promise<NizaGlossaryItem[]>;
   };

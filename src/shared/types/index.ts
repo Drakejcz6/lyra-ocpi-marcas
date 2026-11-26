@@ -409,15 +409,14 @@ export interface NizaGlossaryItem {
   synonyms: string[];
 }
 
-/* ------------------------------- Métricas UI ------------------------------- */
+/* --------------------------- Dashboard (agregado) -------------------------- */
 
-export interface DashboardMetrics {
-  pending: number;
-  inAnalysis: number;
-  lowConfidence: number;
-  avgProcessingTimeDays: number;
-  weekly: { label: string; completados: number; nuevos: number }[];
-}
+/**
+ * Tipos del endpoint agregado del panel: GET /api/v1/dashboard/summary.
+ * Fuente de verdad: backend/openapi.yaml (DashboardSummary y afines), en
+ * src/shared/types/dashboard.ts.
+ */
+export * from './dashboard';
 
 /* ------------------------------ Errores API -------------------------------- */
 

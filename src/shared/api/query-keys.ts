@@ -9,7 +9,7 @@ export const queryKeys = {
     me: ['auth', 'me'] as const,
   },
   dashboard: {
-    metrics: ['dashboard', 'metrics'] as const,
+    summary: ['dashboard', 'summary'] as const,
   },
   exams: {
     all: ['exams'] as const,

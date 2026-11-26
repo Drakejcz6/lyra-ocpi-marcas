@@ -8,6 +8,7 @@
 import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from 'axios';
 import { ApiError } from '@/shared/api/api-error';
 import type { ApiClient, IdempotencyOptions } from '@/shared/api/api-client';
+import { createHttpDashboardApi } from '@/features/dashboard/api/dashboard-api';
 import { clearTokens, getAccessToken, getRefreshToken, setTokens } from '@/shared/api/token-store';
 import { env } from '@/shared/config/env';
 import type {
@@ -15,7 +16,6 @@ import type {
   AuditLogParams,
   BatchStatus,
   CreateUserPayload,
-  DashboardMetrics,
   DecisionPayload,
   DraftDictamen,
   DraftUpdatePayload,
@@ -218,17 +218,9 @@ export function createHttpApiClient(): ApiClient {
       },
     },
 
-    dashboard: {
-      // TODO(backend): si Django expone GET /dashboard, reemplazar por el endpoint dedicado.
-      async metrics(): Promise<DashboardMetrics> {
-        const examsPage = await http.get<Paginated<ExamSummary>>(`/exams${toQuery({ page: 1, pageSize: 200 })}`);
-        const results = examsPage.data.results;
-        const pending = results.filter((e) => e.status === 'PENDING' || e.status === 'QUEUED').length;
-        const inAnalysis = results.filter((e) => e.status === 'IN_ANALYSIS').length;
-        const lowConfidence = results.filter((e) => e.aiConfidence !== null && e.aiConfidence < 70).length;
-        return { pending, inAnalysis, lowConfidence, avgProcessingTimeDays: 0, weekly: [] };
-      },
-    },
+    // Endpoint agregado del panel (RNF03): UNA llamada a /dashboard/summary.
+    // La antigua agregación en cliente sobre /exams quedó eliminada.
+    dashboard: createHttpDashboardApi(http),
 
     glossary: {
       async search(q: string): Promise<NizaGlossaryItem[]> {

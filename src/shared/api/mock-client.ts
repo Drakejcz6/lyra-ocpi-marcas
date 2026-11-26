@@ -6,6 +6,7 @@
  * TODO(backend): sustituir por HttpApiClient cuando Django/DRF esté disponible.
  */
 import { ApiError } from '@/shared/api/api-error';
+import { buildSummaryFromExams } from '@/features/dashboard/api/dashboard-api';
 import { EXAMS_SEED, GLOSSARY_SEED, MOCK_CREDENTIALS, NIZA_CLASS_DESCRIPTIONS, USERS_SEED } from '@/shared/api/mock-data';
 import type { ApiClient, IdempotencyOptions } from '@/shared/api/api-client';
 import type {
@@ -39,6 +40,7 @@ import type {
   User,
   CreateUserPayload,
   DraftUpdatePayload,
+  DashboardSummary,
 } from '@/shared/types';
 import { normalizeText } from '@/shared/lib/format';
 
@@ -819,20 +821,17 @@ export const mockClient: ApiClient = {
   },
 
   dashboard: {
-    async metrics() {
-      await delay(250, 500);
+    /**
+     * Resumen agregado del panel (~300 ms, latencia de un agregado cacheado).
+     * Delega en `buildSummaryFromExams`, que replica la semántica del selector
+     * Django: mismo umbral (<70), misma ventana (12 semanas ISO) y mismo top
+     * (10 clases Niza) — datos coherentes con EXAMS_SEED y con las mutaciones
+     * de estado que aplica este mock.
+     */
+    async getSummary(): Promise<DashboardSummary> {
+      await delay(200, 400);
       requireAuth();
-      const exams = state.exams.map((e) => ({ ...e.summary }));
-      const pending = exams.filter((e) => e.status === 'PENDING' || e.status === 'QUEUED').length;
-      const inAnalysis = exams.filter((e) => e.status === 'IN_ANALYSIS').length;
-      const lowConfidence = exams.filter((e) => e.aiConfidence !== null && e.aiConfidence < 70).length;
-      const weekly: DashboardMetricsData['weekly'] = [];
-      const labels = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie'];
-      const rng = seededRandom('weekly-' + new Date().toDateString());
-      for (let i = 0; i < 5; i++) {
-        weekly.push({ label: labels[i], completados: Math.floor(2 + rng() * 5), nuevos: Math.floor(2 + rng() * 6) });
-      }
-      return { pending, inAnalysis, lowConfidence, avgProcessingTimeDays: 6.4, weekly };
+      return buildSummaryFromExams(state.exams.map((e) => ({ ...e.summary })));
     },
   },
 
@@ -1088,12 +1087,4 @@ export const mockClient: ApiClient = {
       addAudit('USER_DELETED', removed.username);
     },
   },
-};
-
-type DashboardMetricsData = {
-  pending: number;
-  inAnalysis: number;
-  lowConfidence: number;
-  avgProcessingTimeDays: number;
-  weekly: { label: string; completados: number; nuevos: number }[];
 };
