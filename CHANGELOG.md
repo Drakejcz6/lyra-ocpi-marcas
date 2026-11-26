@@ -4,6 +4,65 @@ Formato: [Hallazgo/épica] — fecha (ISO-8601). Convención: los tipos del
 contrato se versionan desde `backend/openapi.yaml` (fuente de verdad) y se
 regeneran en `src/shared/types/generated.ts`.
 
+## [1.2.0] — Suite de tests frontend (Vitest + RTL + jest-axe)
+
+### Añadido (infraestructura y 134 tests)
+- `vitest.config.ts`: jsdom + `globals` + alias `@/`; cobertura v8 con
+  umbrales 70 % (statements/branches/functions/lines) por carpeta en
+  `src/shared/ui`, `src/features/exams`, `src/features/auth` y
+  `src/features/dashboard`; exclusiones (`generated.ts`, `src/mocks/`,
+  `src/test/`, barriles `index.ts`, `*.test.*`).
+- `src/test/setup.ts`: jest-dom para vitest, matcher `toHaveNoViolations`
+  (jest-axe), mocks de `matchMedia`/`ResizeObserver`/`scrollIntoView` y de
+  `next/navigation`, reloj del sistema fijo en `2025-06-15T14:30:00Z`,
+  limpieza de RTL + auth store + tokens tras cada test.
+- `src/test/types/jest-axe.d.ts`: tipos de `jest-axe` y aumento de
+  `Assertion` de vitest.
+- `src/test/helpers/render-with-providers.tsx`: `renderWithProviders`
+  (QueryClient nuevo por test con `retry:false`/`gcTime:0`, hash router real,
+  auth store sembrado configurable), `buildQueryClient` y `axeCheck`
+  (render + axe-core filtrando violaciones serious/critical).
+- `src/test/factories/index.ts`: fábricas tipadas del contrato real
+  (`buildUser`, `buildLoginResponse`, `buildExamSummary`, `buildExamDetail`,
+  `buildInterference`, `buildDraftDictamen`, `buildModelVersion`,
+  `buildAuditEvent`, `buildDashboardSummary` y afines) con fecha fija.
+- Tests: `score-badge` (umbrales 0/69/70/71/90/91/100 + aria-label por nivel),
+  `bits` (ConfidenceBanner por umbral, TrendBadge, EmptyState, ErrorState),
+  `data-table` (paginación manual, error, vacío), `normalize-error`
+  (passthrough + mapeo status→ApiErrorCode vía interceptor real),
+  `mock-client` (24 casos con estado fresco por test y timers falsos:
+  auth, filtros/búsqueda/paginación/orden, decisiones + congelado 409,
+  borrador, job DONE, retrain/rollback, lote parcial, dashboard coherente),
+  `feedback-dialog` (9 casos: mín. 20 caracteres, notas corregidas, pending,
+  role=alert), `documents-tab` (coherencia de fechas del poder + bounding
+  boxes OCR), `exam-detail-page` (7 pestañas + flujo de análisis IA con
+  progreso), `dictamen-tab` (generar/guardar/regenerar/aceptar con
+  idempotencia), `exams-list-page` (debounce 400 ms, ordenamiento server,
+  paginación manual), `login-page` (validaciones, error del backend,
+  redirección por rol, pending), `auth/hooks` (logout siempre limpia, me),
+  `exams/hooks` (13: queryKey, retry, polling 2 s con fake timers, stop al
+  desmontar, idempotencia UUID v4, useDraft caché, feedback, resetDraft),
+  `use-dashboard-summary` (5: shape, error+retry, vacío, staleTime 60 s,
+  sin refocus) y `metrics-cards` (skeleton/vacío/error/duraciones).
+- `src/test/a11y/accessibility.test.tsx`: axe-core sin violaciones
+  serious/critical en Login, cola de exámenes, detalle (Resumen),
+  DecisionDialog y dashboard.
+- `src/test/README_TESTING.md`: guía completa (cómo correr, convenciones
+  AAA, factories, qué se cubre y qué se valida manualmente en la defensa,
+  explicación de por qué el sandbox original no incluía la suite).
+- Scripts `test`, `test:watch` y `test:coverage` en `package.json`.
+
+### Corregido (hallazgos de la propia suite)
+- `src/shared/ui/bits.tsx`: `ToneBadge` ahora reenvía props (`role`,
+  `aria-label`) y `ScoreBadge` expone `role="img"` + `aria-label` con la
+  lectura del nivel de confianza ("Confianza baja — revisión obligatoria",
+  etc.): el % visible por sí solo no comunicaba la política de revisión a
+  lectores de pantalla.
+- `src/features/exams/list/components/exams-list-page.tsx`: los encabezados
+  ordenables nunca ordenaban (columnas de solo display sin `accessorFn` →
+  TanStack `getCanSort()=false`); añadidos `accessorFn` a las cinco columnas
+  de `SORTABLE_FIELDS`. El test de ordenamiento server-driven lo verifica.
+
 ## [1.1.0] — 2026-11-25 — Migración del panel a `GET /dashboard/summary` (cierre RNF03 en el sistema completo)
 
 ### Cambiado (eliminada la agregación en cliente sobre `/exams`)

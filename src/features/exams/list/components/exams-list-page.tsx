@@ -135,6 +135,8 @@ export function ExamsListPage() {
     () => [
       {
         id: 'fileNumber',
+        // accessorFn requerido: TanStack solo ordena columnas con accessor (getCanSort).
+        accessorFn: (row) => row.fileNumber,
         header: ({ column }) => <SortableHeader column={column} label="Expediente" />,
         cell: ({ row }) => (
           <span className="font-mono text-sm font-medium tabular-nums">{row.original.fileNumber}</span>
@@ -142,6 +144,7 @@ export function ExamsListPage() {
       },
       {
         id: 'trademarkName',
+        accessorFn: (row) => row.trademarkName,
         header: ({ column }) => <SortableHeader column={column} label="Marca solicitada" />,
         cell: ({ row }) => (
           <div className="flex flex-col">
@@ -165,6 +168,7 @@ export function ExamsListPage() {
       },
       {
         id: 'nizaClass',
+        accessorFn: (row) => row.nizaClass,
         header: ({ column }) => <SortableHeader column={column} label="Clase" />,
         cell: ({ row }) => <ToneBadge tone="info">Clase {row.original.nizaClass}</ToneBadge>,
       },
@@ -175,11 +179,13 @@ export function ExamsListPage() {
       },
       {
         id: 'aiConfidence',
+        accessorFn: (row) => row.aiConfidence,
         header: ({ column }) => <SortableHeader column={column} label="Confianza IA" />,
         cell: ({ row }) => <ScoreBadge score={row.original.aiConfidence} />,
       },
       {
         id: 'filedAt',
+        accessorFn: (row) => row.filedAt,
         header: ({ column }) => <SortableHeader column={column} label="Presentada" />,
         cell: ({ row }) => <span className="tabular-nums">{formatDate(row.original.filedAt)}</span>,
       },

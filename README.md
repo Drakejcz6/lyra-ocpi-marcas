@@ -187,20 +187,38 @@ WCAG AA: foco visible, navegación por teclado en tablas/tabs, `aria-label`/`rol
 controles y alerts, `sr-only` para textos de apoyo, contraste AA en paleta teal/slate,
 fechas y textos en español de Cuba.
 
-## Notas sobre pruebas
+## Pruebas frontend (Vitest + RTL)
 
-El entorno de ejecución de este sandbox no permite incluir la suite Vitest + RTL
-(entregable solicitado): los componentes están desacoplados (hooks ↔ UI) para que la
-suite se incorpore sin refactor. Puntos de teste recomendados tras la migración del
-panel: `buildSummaryFromExams` (paridad con `apps/dashboard/selectors.py`: umbral <70,
-12 semanas ISO rellenas con 0, top 10 con desempate clase asc, promedio solo sobre
-resueltos), `formatDuration` («X min» / «X h Y min»), `useDashboardSummary`
-(`staleTime=60000`, `refetchOnWindowFocus=false`, queryKey `["dashboard","summary"]`),
-`MetricsCards` (skeleton en carga, `EmptyState` con los 4 indicadores a 0, `ErrorState`
-con retry), `WeeklyChart` (eje «sem 1…sem 12», tooltip en español) y
-`NizaBreakdown` (barra proporcional al máximo, vacío «Sin datos de clasificación»).
-Puntos clásicos previos: `scoreBadge` (umbrales), `normalizeError`, `mock-client`
-(filtros/paginación), `DecisionDialog` (validación Zod).
+La suite **existe y corre** en este entorno: 134 tests (unit + integración +
+accesibilidad) en ~27 s (`bunx vitest run`) con **cero warnings de `act()`**.
+
+```bash
+bun run test             # una pasada
+bun run test:watch       # vigilancia
+bun run test:coverage    # umbrales de cobertura (falla si bajan de 70 %)
+```
+
+Cobertura verificada (umbral 70 % por carpeta, `vitest.config.ts`):
+`src/features/auth` ≈100 %, `src/features/exams` ≈93 %,
+`src/features/dashboard` ≈96 % en `api/hooks`, `src/shared/ui` ≈89 %.
+Infraestructura en `src/test/` (setup con fecha fija `2025-06-15T14:30:00Z`,
+helpers `renderWithProviders`/`axeCheck`, factories tipadas del contrato) y
+guía completa — convenciones, factories, qué se cubre y qué se valida manualmente
+— en [`src/test/README_TESTING.md`](./src/test/README_TESTING.md).
+
+Cobertura destacada por área: `mock-client` (filtros/estado/paginación/`ordering`,
+login válido/inválido/inactivo, decisiones accept-correct-reject con cambio de
+estado y congelado 409 del borrador, feedback, job hasta DONE, retrain/rollback,
+lote parcial con documento ilegible, shape de `/dashboard/summary` coherente con
+`/exams`); `normalize-error` + interceptor HTTP (mapeo 401/403/404/409/5xx/red →
+`ApiErrorCode` del contrato); `DecisionDialog` (justificación obligatoria ≥20
+caracteres, spinner, `role=alert`); `useExams`/`useJobStatus` (queryKey por
+filtros, polling 2 s con fake timers, stop al desmontar, `Idempotency-Key`
+UUID v4); `useDashboardSummary` (`staleTime` 60 s, sin refetch en foco);
+`DocumentsTab` (poder posterior a la solicitud → banner rojo, bounding boxes
+OCR); `LoginPage` (redirección por rol EXAMINER/SUPERVISOR → `#/`, ADMIN →
+`#/admin/monitoring`, submit deshabilitado); `jest-axe` sin violaciones
+serious/critical en las 5 vistas críticas.
 
 ## Backend Django/DRF (implementación real del contrato)
 

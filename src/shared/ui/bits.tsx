@@ -4,7 +4,7 @@
  * Componentes presentacionales compartidos de la app OCPI.
  * No conocen endpoints ni clientes API (SRP).
  */
-import type { ReactNode } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import { AlertTriangle, CheckCircle2, CircleAlert, Inbox, RotateCcw, ShieldAlert, TrendingUp } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -84,8 +84,12 @@ const TONE_CLASSES: Record<Tone, string> = {
   violet: 'bg-purple-100 text-purple-900 border-transparent dark:bg-purple-950 dark:text-purple-200',
 };
 
-export function ToneBadge({ tone = 'neutral', className, children }: { tone?: Tone; className?: string; children: ReactNode }) {
-  return <Badge className={cn(TONE_CLASSES[tone], className)}>{children}</Badge>;
+export function ToneBadge({ tone = 'neutral', className, children, ...rest }: ComponentProps<typeof Badge> & { tone?: Tone }) {
+  return (
+    <Badge className={cn(TONE_CLASSES[tone], className)} {...rest}>
+      {children}
+    </Badge>
+  );
 }
 
 /** Badge de estado de examen en español. */
@@ -100,14 +104,34 @@ export function StatusBadge({ status, className }: { status: ExamStatus; classNa
   );
 }
 
-/** Score/confianza 0-100 con semáforo: <70 rojo, 70-90 ámbar, >90 verde. */
+/**
+ * Score/confianza 0-100 con semáforo: <70 rojo, 70-90 ámbar, >90 verde.
+ * Accesibilidad: `role="img"` + `aria-label` con la lectura del nivel de
+ * confianza para que lectores de pantalla expresen el semáforo (el texto
+ * visible "82%" por sí solo no comunica la política de revisión).
+ */
 export function ScoreBadge({ score, label, className }: { score: number | null | undefined; label?: string; className?: string }) {
   if (score === null || score === undefined) {
-    return <ToneBadge tone="neutral" className={className}>Sin análisis</ToneBadge>;
+    return (
+      <ToneBadge tone="neutral" className={className} role="img" aria-label="Sin análisis de IA">
+        Sin análisis
+      </ToneBadge>
+    );
   }
   const tone: Tone = score > 90 ? 'success' : score >= 70 ? 'warning' : 'danger';
+  const levelDescription =
+    score > 90
+      ? 'Confianza alta'
+      : score >= 70
+        ? 'Confianza media — revisión recomendada'
+        : 'Confianza baja — revisión obligatoria';
   return (
-    <ToneBadge tone={tone} className={cn('tabular-nums font-semibold', className)}>
+    <ToneBadge
+      tone={tone}
+      className={cn('tabular-nums font-semibold', className)}
+      role="img"
+      aria-label={`${levelDescription}: ${score}%`}
+    >
       {label ? `${label}: ` : ''}
       {score}%
     </ToneBadge>
