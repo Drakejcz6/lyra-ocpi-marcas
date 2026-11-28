@@ -1,0 +1,142 @@
+# ================================
+# 🐍 BACKEND (Python)
+# ================================
+
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Entornos virtuales
+venv/
+env/
+ENV/
+.venv/
+.python-version
+
+# Distribución / empaquetado
+build/
+dist/
+*.egg-info/
+.eggs/
+*.egg
+sdist/
+wheels/
+
+# Testing y cobertura
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+.hypothesis/
+coverage.xml
+*.cover
+
+# Type checkers / linters / formatters
+.mypy_cache/
+.dmypy.json
+dmypy.json
+.ruff_cache/
+.pyre/
+.pytype/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Bases de datos locales (SQLite, etc.)
+*.sqlite
+*.sqlite3
+*.db
+instance/
+
+# Variables de entorno y secretos
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# ================================
+# ⚛️ FRONTEND (Next.js / Node)
+# ================================
+
+# Dependencias
+node_modules/
+.pnp
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/versions
+!.yarn/sdks
+!.yarn/versions
+
+# Build de Next.js
+.next/
+out/
+build/
+dist/
+.vercel/
+.turbo/
+.swc/
+
+# Archivos generados por TypeScript
+*.tsbuildinfo
+next-env.d.ts
+
+# Testing / cobertura JS
+coverage/
+.nyc_output/
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+*.log
+
+# Caches
+.eslintcache
+.stylelintcache
+
+# Variables de entorno locales
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# ================================
+# 🖥️ SISTEMA OPERATIVO
+# ================================
+
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+desktop.ini
+
+# ================================
+# 💻 EDITORES / IDEs
+# ================================
+
+# VS Code (mantén settings compartidos si los quieres versionar)
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json.example
+
+# JetBrains (PyCharm / WebStorm / IntelliJ)
+.idea/
+*.iml
+*.iws
+*.ipr
+
+# Vim / Emacs
+*.swp
+*.swo
+*~

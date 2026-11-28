@@ -1,0 +1,18 @@
+# Dependencias del motor de IA real (RealAIEngine).
+# Solo necesarias si AI_ENGINE_CLASS=apps.ai_engine.real.RealAIEngine.
+# Instalar con: pip install -r requirements-real-ai.txt
+# (torch CPU-only evita 2.5 GB de CUDA innecesarios en intranet)
+
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch>=2.4,<3
+torchvision>=0.19,<1
+
+sentence-transformers>=3.0,<4
+transformers>=4.44,<5
+numpy>=1.26,<3
+Pillow>=11,<12
+
+pytesseract>=0.3.13,<0.4
+# El binario de Tesseract debe instalarse por separado (ver INSTALL.md):
+# - Windows: https://github.com/UB-Mannheim/tesseract/wiki (incluye spa)
+# - Linux:   sudo apt install tesseract-ocr tesseract-ocr-spa

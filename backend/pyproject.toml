@@ -1,0 +1,91 @@
+[project]
+name = "ocpi-backend"
+version = "1.0.0"
+description = "Backend Django/DRF del Sistema de Examen Sustantivo de Marcas (OCPI)."
+requires-python = ">=3.12"
+dependencies = [
+    "django>=5.0,<5.3",
+    "djangorestframework>=3.15,<3.17",
+    "djangorestframework-simplejwt>=5.3,<6",
+    "djangorestframework-camel-case>=1.4,<2",
+    "django-cors-headers>=4.3,<6",
+    "django-environ>=0.11,<0.13",
+    "django-filter>=24.2,<26",
+    "drf-spectacular>=0.27,<0.29",
+    "celery[redis]>=5.3,<6",
+    "redis>=5,<6",
+    "pillow>=10.3,<12",
+    "python-magic>=0.4.27,<0.5",
+    "psycopg[binary]>=3.1,<4",
+    "cryptography>=42,<46",
+    "argon2-cffi>=23,<25",
+    "weasyprint>=61,<66",
+    "gunicorn>=22,<24",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8,<9",
+    "pytest-django>=4.8,<5",
+    "pytest-cov>=5,<7",
+    "factory_boy>=3.3,<4",
+    "freezegun>=1.4,<2",
+    "ruff>=0.5",
+    "black>=24,<26",
+    "mypy>=1.10,<2",
+    "django-stubs>=5,<6",
+    "pgserver>=0.1,<0.2",
+]
+
+[tool.uv]
+package = false
+
+# ------------------------------------------------------------------ pytest --
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "config.settings.test"
+python_files = ["test_*.py"]
+testpaths = ["apps"]
+addopts = "-ra --strict-markers"
+markers = [
+    "business_rule: pruebas de reglas de negocio del examen sustantivo",
+    "slow: pruebas de rendimiento con volumen masivo (200k registros; excluir con -m 'not slow')",
+    "postgres_only: pruebas vendor-específicas de PostgreSQL (triggers append-only de auditoría); corren SIEMPRE en la suite por defecto (PostgreSQL real, hallazgo 4) y solo se saltan en el carril SQLite (OCPI_TEST_SQLITE=1)",
+]
+
+# ------------------------------------------------------------------- ruff ---
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["*/migrations/*"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["apps", "config"]
+
+# ------------------------------------------------------------------ black ---
+[tool.black]
+line-length = 100
+target-version = ["py312"]
+extend-exclude = "migrations"
+
+# ------------------------------------------------------------------- mypy ---
+[tool.mypy]
+python_version = "3.12"
+plugins = ["mypy_django_plugin.main"]
+check_untyped_defs = true
+disallow_untyped_defs = true
+warn_return_any = true
+no_implicit_optional = true
+ignore_missing_imports = true
+exclude = ["migrations", "manage.py", "config/wsgi.py", "config/asgi.py"]
+
+[tool.django-stubs]
+django_settings_module = "config.settings.test"
+
+# --------------------------------------------------------------- coverage ---
+[tool.coverage.run]
+source = ["apps"]
+omit = ["*/migrations/*", "*/tests/*", "*/admin.py", "*/apps.py"]
