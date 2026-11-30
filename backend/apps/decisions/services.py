@@ -26,11 +26,11 @@ if TYPE_CHECKING:  # pragma: no cover
     from apps.niza.models import NizaValidation
 
 # Modelos de resultados que el análisis de IA debe dejar (contrato con apps 3-a).
+# El poder (apps.documents.PowerValidation) es OPCIONAL y por eso no se exige aquí.
 _RESULT_MODEL_REFS: tuple[tuple[str, str], ...] = (
     ("interference", "Interference"),
     ("niza", "NizaValidation"),
     ("distinctiveness", "DistinctivenessResult"),
-    ("documents", "PowerValidation"),
 )
 
 STATUS_BY_DECISION: dict[str, str] = {
@@ -46,11 +46,12 @@ FEEDBACK_ACTION_BY_DECISION: dict[str, str] = {
 }
 
 
-def _require_complete_analysis(exam: Exam) -> "PowerValidation":
-    """Regla 9: exige las 4 piezas del análisis; devuelve la validación de poder.
+def _require_complete_analysis(exam: Exam) -> "PowerValidation | None":
+    """Regla 9: exige las 3 piezas obligatorias; el poder es opcional.
 
-    Los modelos de resultados exponen la FK `exam` hacia apps.exams.Exam
-    (contrato entre apps); se resuelven en tiempo de ejecución con apps.get_model.
+    Devuelve la validación de poder si existe (o None). Los modelos de
+    resultados exponen la FK `exam` hacia apps.exams.Exam (contrato entre apps);
+    se resuelven en tiempo de ejecución con apps.get_model.
     """
     for app_label, model_name in _RESULT_MODEL_REFS:
         model = apps.get_model(app_label, model_name)
@@ -60,17 +61,13 @@ def _require_complete_analysis(exam: Exam) -> "PowerValidation":
                 "ANALYSIS_INCOMPLETE",
             )
     power_model = apps.get_model("documents", "PowerValidation")
-    power: PowerValidation | None = power_model.objects.filter(exam=exam).order_by("-id").first()
+    return power_model.objects.filter(exam=exam).order_by("-id").first()
+
+
+def _power_has_error(power: "PowerValidation | None") -> bool:
+    """True si el poder existe y algún issue tiene severity ERROR."""
     if power is None:
-        raise business_conflict(
-            "El análisis de IA no está completo. Ejecute el análisis antes de decidir.",
-            "ANALYSIS_INCOMPLETE",
-        )
-    return power
-
-
-def _power_has_error(power: "PowerValidation") -> bool:
-    """True si algún issue del poder tiene severity ERROR."""
+        return False
     issues = power.issues or []
     return any(isinstance(issue, dict) and issue.get("severity") == "ERROR" for issue in issues)
 
@@ -124,7 +121,7 @@ def _build_ai_output_snapshot(exam: Exam, power: "PowerValidation") -> dict:
         },
         "power": {
             "isValid": not _power_has_error(power),
-            "ocrConfidence": float(power.ocr_confidence or 0.0),
+            "ocrConfidence": float(power.ocr_confidence or 0.0) if power is not None else 0.0,
         },
         "aiConfidence": exam.ai_confidence,
     }
@@ -165,10 +162,6 @@ def _persist_decision(
     power = _require_complete_analysis(exam)
 
     decision_key = str(payload.get("decision", "")).lower()
-    if decision_key == DecisionType.ACCEPT.value.lower() and _power_has_error(power):
-        raise business_conflict(
-            "No se puede aprobar: la documentación de poder es inválida.", "POWER_INVALID"
-        )
 
     decision_type = DecisionType(decision_key.upper())
     decision = Decision.objects.create(

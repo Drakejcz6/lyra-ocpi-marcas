@@ -37,10 +37,10 @@ class DecisionView(APIView):
             409: OpenApiResponse(
                 response=ApiErrorSerializer,
                 description=(
-                    "Conflictos de negocio: ANALYSIS_INCOMPLETE (el análisis no está "
-                    "completo), DECISION_ALREADY_TAKEN (ya existe decisión para el "
-                    "examen) o IDEMPOTENCY_CONFLICT (misma Idempotency-Key con cuerpo "
-                    "distinto)."
+                    "Conflictos de negocio: ANALYSIS_INCOMPLETE (falta interferencias, "
+                    "Niza o distintividad), DECISION_ALREADY_TAKEN (ya existe decisión "
+                    "para el examen) o IDEMPOTENCY_CONFLICT (misma Idempotency-Key con "
+                    "cuerpo distinto)."
                 ),
             ),
         },
