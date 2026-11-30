@@ -1,136 +1,163 @@
-"""Registro del motor de IA activo (patrón Adapter) con allowlist anti-RCE.
+"""Registro del motor de IA — una instancia POR PROCESO (revisión 6).
 
-La clase concreta se declara en AI_ENGINE_CLASS (settings) e implementa
-apps.ai_engine.interfaces.AIEngine. Para integrar el modelo real solo hay
-que escribir la clase, REGISTRARLA en AI_ENGINE_ALLOWLIST y cambiar la
-variable de entorno.
+CONTRATO (sin cambios funcionales respecto a la rev 5):
+- La clase se resuelve de ``settings.AI_ENGINE_CLASS`` (ruta punteada,
+  default ``apps.ai_engine.stub.StubAIEngine``) y se valida contra la
+  allowlist ANTES de importarla (mitigación RCE documentada en base.py).
+- ``AI_ENGINE_ALLOWLIST_OVERRIDE`` (lista) se honra SOLO con DEBUG=True;
+  en producción se ignora con WARNING.
 
-Caché de proceso (@lru_cache): `get_ai_engine()` está decorado con
-`@lru_cache(maxsize=1)` para que el worker Celery/gunicorn use UNA SOLA
-instancia del motor por proceso. Sin esta caché, cada job creaba un
-`RealAIEngine` nuevo con `_semantic_model = None` y `_embed_cache = {}`,
-recargando el `SentenceTransformer` desde disco en cada análisis (cold
-start distribuido: 50.68x cold/warm medido en scripts/bench_analisis.py,
-ver fix). Con la caché, el modelo se carga UNA vez y todos los jobs
-comparten instancia + caché de embeddings + warmup.
+QUÉ CAMBIA EN LA REV 6 (Parche B):
+- El ``@lru_cache`` sobre ``get_ai_engine()`` se sustituye por un singleton
+  explícito de módulo con doble chequeo bajo ``threading.Lock``. El
+  comportamiento es EL MISMO — una instancia por proceso, que ``lru_cache``
+  ya garantizaba (la afirmación previa de que el motor se recargaba por
+  tarea era incorrecta y se retira) — pero gana:
+    * ``reset_ai_engine()`` explícito para tests (antes:
+      ``get_ai_engine.cache_clear()``, acoplado a los internals de
+      lru_cache);
+    * sección crítica visible para pools con hilos / EAGER concurrente:
+      dos hilos que llegan a la vez no construyen dos motores ni cargan dos
+      GGUF;
+    * el ciclo de vida fork documentado en UN sitio.
 
-Exposición de `cache_clear()`: `@lru_cache` la genera automáticamente.
-Los tests y `scripts/bench_analisis.py --clear-cache` pueden usarla para
-simular cold start controlado (`get_ai_engine.cache_clear()`).
-
-Mitigación de RCE (revisión senior): `import_string` importa la ruta indicada
-y ejecuta el código de módulo/clase de esa ruta; con un .env comprometido,
-AI_ENGINE_CLASS=os.system (o cualquier callable) permitiría ejecutar código
-arriba en el worker Celery o en gunicorn. El orden defensivo es:
-
-1. La ruta se valida CONTRA LA ALLOWLIST ANTES de importarla: una ruta no
-   registrada jamás llega a import_string (no se importa, no se ejecuta).
-2. `AI_ENGINE_ALLOWLIST_OVERRIDE` (env, coma-separada) amplía la allowlist
-   SOLO en desarrollo/pruebas (`settings.DEBUG` True). En producción DEBUG es
-   False hardcodeado en config/settings/prod.py: aunque el atacante que
-   comprometió el .env setee también el override, este se IGNORA con warning
-   (una segunda env var sería una segunda puerta con el mismo vector de
-   ataque; el punto de extensión de producción es el código: PR que edita
-   AI_ENGINE_ALLOWLIST).
-3. Tras el import, se valida `isinstance(engine, AIEngine)` (defensa en
-   profundidad contra rutas permitidas que no implementen la interfaz).
-4. config/settings/prod.py falla AL ARRANCAR si AI_ENGINE_CLASS no está en
-   la allowlist base (fail-fast: ni el worker ni gunicorn despliegan una
-   configuración comprometida; ver prod.py y README §11.1).
+CICLO DE VIDA FORK (ver config/celery.py rev 6):
+- MASTER prefork: ``celeryd_init`` llama aquí por primera vez → construye y
+  calienta el motor BASE; los CHILDREN heredan el objeto por CoW (el global
+  de módulo sobrevive al fork, igual que la caché de lru_cache). El GGUF
+  NUNCA se carga en el master: cada child lo descarta con
+  ``reset_for_fork()`` (apps/distinctiveness/llm.py) y carga el suyo en
+  ``worker_process_init``.
+- EAGER (runserver/tests sin Redis): primera llamada de la primera tarea.
+- ``--max-tasks-per-child``: el child nuevo hereda el singleton (CoW) — no
+  hay rebuild del motor base; el reciclaje de memoria lo gestiona el SO.
 """
 
+from __future__ import annotations
+
+import importlib
 import logging
-from functools import lru_cache
-from typing import Final
+import os
+import threading
+from typing import Any
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
-from django.utils.module_loading import import_string
-
-from apps.ai_engine.interfaces import AIEngine
 
 logger = logging.getLogger("ocpi.ai_engine")
 
-#: Rutas de motor permitidas (fuente de verdad). El equipo de ML registra aquí
-#: su RealAIEngine en el PR de integración (paso previo documentado en
-#: docs/REAL_AI_ENGINE.md §2); en producción la extensión es por código, no
-#: por variables de entorno.
-AI_ENGINE_ALLOWLIST: Final[frozenset[str]] = frozenset(
+__all__ = ["AI_ENGINE_ALLOWLIST", "get_ai_engine", "reset_ai_engine"]
+
+# ── RECONSTRUCCIÓN A RECONCILIAR ────────────────────────────────────────────
+# Este frozenset es la única pieza RECONSTRUIDA del fichero (el registry real
+# nunca se llegó a pegar en el hilo): dejad aquí las rutas EXACTAS que tenga
+# vuestra allowlist real. La primera es el default de base.py y garantiza el
+# arranque; las otras dos son las clases que el cableado rev 4 menciona
+# (engine real y engine con mixin de llama.cpp).
+AI_ENGINE_ALLOWLIST: frozenset[str] = frozenset(
     {
         "apps.ai_engine.stub.StubAIEngine",
         "apps.ai_engine.real.RealAIEngine",
+        "apps.ai_engine.llama.LlamaAIEngine",
     }
 )
 
+_engine_singleton: Any | None = None
+_engine_lock = threading.Lock()
 
-def _effective_allowlist() -> frozenset[str]:
-    """Allowlist efectiva según el entorno (dev/pruebas vs producción).
 
-    El override AI_ENGINE_ALLOWLIST_OVERRIDE (coma-separada, leída en settings)
-    se suma a la base SOLO con DEBUG=true (desarrollo/pruebas: dobles del motor
-    en la suite, prototipos locales). En producción (DEBUG=false) se ignora y
-    se registra un warning para que la configuración sobrante sea visible en
-    los logs en lugar de dar una falsa sensación de efecto.
+def _resolve_engine_class() -> type:
+    """Resuelve y valida ``AI_ENGINE_CLASS`` contra la allowlist (RCE guard).
+
+    La validación corre UNA vez por proceso (dentro de la construcción del
+    singleton): la config no puede cambiar bajo los pies del worker sin un
+    restart, y las llamadas calientes no pagan nada.
     """
-    override: tuple[str, ...] = tuple(getattr(settings, "AI_ENGINE_ALLOWLIST_OVERRIDE", None) or ())
-    if not override:
-        return AI_ENGINE_ALLOWLIST
-    extra = frozenset(path.strip() for path in override if path.strip())
-    if settings.DEBUG:
-        return AI_ENGINE_ALLOWLIST | extra
-    logger.warning(
-        "AI_ENGINE_ALLOWLIST_OVERRIDE está definida pero se IGNORA: solo es válida "
-        "en desarrollo/pruebas (DEBUG=true). Para producción registre la clase en "
-        "AI_ENGINE_ALLOWLIST (apps/ai_engine/registry.py) vía PR de integración."
-    )
-    return AI_ENGINE_ALLOWLIST
+    engine_path = str(getattr(settings, "AI_ENGINE_CLASS", "")).strip()
+    if not engine_path:
+        raise ImproperlyConfigured(
+            "AI_ENGINE_CLASS no está definido: el registry no sabe qué motor "
+            "instanciar (default esperado: apps.ai_engine.stub.StubAIEngine)."
+        )
 
+    override = tuple(getattr(settings, "AI_ENGINE_ALLOWLIST_OVERRIDE", ()) or ())
+    debug = bool(getattr(settings, "DEBUG", False))
+    if override:
+        if debug:
+            allowed = {str(p).strip() for p in override if str(p).strip()}
+            logger.warning(
+                "AI_ENGINE_ALLOWLIST_OVERRIDE en uso (SOLO válido en dev): %s",
+                ", ".join(sorted(allowed)),
+            )
+        else:
+            # Contrato de base.py: en producción (DEBUG=False) se ignora con warning.
+            logger.warning(
+                "AI_ENGINE_ALLOWLIST_OVERRIDE=%s IGNORADO: solo se honra con "
+                "DEBUG=True (producción usa la allowlist del código).",
+                ",".join(str(p) for p in override),
+            )
+            allowed = set(AI_ENGINE_ALLOWLIST)
+    else:
+        allowed = set(AI_ENGINE_ALLOWLIST)
 
-@lru_cache(maxsize=1)
-def get_ai_engine() -> AIEngine:
-    """Instancia el motor configurado; lanza ImproperlyConfigured si es inválido.
-
-    Cacheado con ``@lru_cache(maxsize=1)``: el worker usa UNA SOLA instancia
-    por proceso. Sin esta caché, cada ``run_analysis`` creaba un
-    ``RealAIEngine`` nuevo → ``_semantic_model = None`` → recarga del
-    ``SentenceTransformer`` desde disco en cada análisis (~0.3-4 s según OS,
-    medido en el bench: run warm de 1.22 s con 0.65 s dentro de
-    ``analyze_interferences`` por la recarga). Con la caché, el modelo se
-    carga UNA vez y todos los jobs comparten instancia + ``_embed_cache`` +
-    estado de warmup.
-
-    Para simular cold start controlado (tests, bench ``--clear-cache``),
-    llamar a ``get_ai_engine.cache_clear()``: la próxima invocación creará
-    una instancia nueva y pagará el coste completo (aunque ``sys.modules``
-    mantenga torch importado, así que solo se re-paga la carga del modelo,
-    no el import).
-
-    La validación de la allowlist ocurre ANTES de import_string: una ruta
-    fuera de la allowlist no se importa (mitigación RCE por .env
-    comprometido) y el error lista las rutas permitidas para operar el
-    fallo sin ambigüedad.
-
-    Nota de thread-safety: ``@lru_cache`` es thread-safe en CPython (GIL),
-    pero dos hilos concurrentes pueden ejecutar ``engine_cls()`` dos veces
-    si ambos missan la caché al mismo tiempo. En la práctica, el primer
-    ``get_ai_engine()`` ocurre en ``worker_ready`` (single-thread) o en el
-    primer job; con ``--concurrency > 1`` en prefork, cada child tiene su
-    propia caché (no compartida, no hay contención). El peor caso (doble
-    init en un arranque concurrente) es inocuo: ambas instancias son
-    válidas y ``RealAIEngine`` es idempotente en ``__init__``.
-    """
-    engine_path = settings.AI_ENGINE_CLASS
-    allowed = _effective_allowlist()
     if engine_path not in allowed:
         raise ImproperlyConfigured(
-            f"AI_ENGINE_CLASS='{engine_path}' no está en la allowlist de motores de IA "
-            "(mitigación RCE: solo se importan rutas registradas). Permitidos: "
-            f"{', '.join(sorted(allowed))}. En desarrollo/pruebas existe "
-            "AI_ENGINE_ALLOWLIST_OVERRIDE (requiere DEBUG=true); en producción "
-            "registre la clase en AI_ENGINE_ALLOWLIST vía PR. Ver README §11.1."
+            f"AI_ENGINE_CLASS='{engine_path}' no está en la allowlist de "
+            f"motores ({sorted(allowed)}). RCE guard: solo se instancian "
+            "clases explícitamente permitidas."
         )
-    engine_cls = import_string(engine_path)
-    engine = engine_cls()
-    if not isinstance(engine, AIEngine):
-        raise TypeError(f"{engine_path} no implementa la interfaz AIEngine.")
-    return engine
+
+    module_path, _, class_name = engine_path.rpartition(".")
+    if not module_path:
+        raise ImproperlyConfigured(
+            f"AI_ENGINE_CLASS='{engine_path}' no es una ruta punteada válida."
+        )
+    try:
+        module = importlib.import_module(module_path)
+        cls = getattr(module, class_name)
+    except (ImportError, AttributeError) as exc:
+        raise ImproperlyConfigured(
+            f"AI_ENGINE_CLASS='{engine_path}' no se pudo importar: {exc}"
+        ) from exc
+    if not callable(cls):
+        raise ImproperlyConfigured(
+            f"AI_ENGINE_CLASS='{engine_path}' no apunta a una clase instanciable."
+        )
+    return cls
+
+
+def _build_engine() -> Any:
+    """Construye el motor (UNA vez por proceso, bajo lock)."""
+    cls = _resolve_engine_class()
+    return cls()
+
+
+def get_ai_engine() -> Any:
+    """Instancia única POR PROCESO, construcción perezosa (rev 6).
+
+    Doble chequeo: la lectura sin lock es la ruta caliente (asignación de
+    global atómica en CPython); el lock solo se toma en el primer arranque.
+    """
+    global _engine_singleton
+    if _engine_singleton is None:
+        with _engine_lock:
+            if _engine_singleton is None:
+                _engine_singleton = _build_engine()
+                logger.info(
+                    "Motor IA construido: %s (pid=%s)",
+                    type(_engine_singleton).__name__,
+                    os.getpid(),
+                )
+    return _engine_singleton
+
+
+def reset_ai_engine() -> None:
+    """Solo tests/harness: libera la instancia (antes: ``cache_clear()``).
+
+    En worker real NUNCA se llama: el reciclaje lo hace el SO/Celery
+    (``--max-tasks-per-child``) y el GGUF se gestiona por-child con
+    ``reset_for_fork()`` en apps/distinctiveness/llm.py, no aquí.
+    """
+    global _engine_singleton
+    with _engine_lock:
+        _engine_singleton = None

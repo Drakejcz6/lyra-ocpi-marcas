@@ -12,6 +12,7 @@ from .views import (
     ExamDocumentListView,
     ExamListView,
     StartAnalysisView,
+    ExamDraftPdfView,
 )
 
 urlpatterns = [
@@ -28,6 +29,11 @@ urlpatterns = [
         "exams/<uuid:exam_id>/documents",
         ExamDocumentListView.as_view(),
         name="exam-documents",
+    ),
+    path(
+        "exams/<uuid:exam_id>/draft/pdf",
+        ExamDraftPdfView.as_view(),
+        name="exam-draft-pdf",
     ),
     path(
         "exams/<uuid:exam_id>/documents/<slug:doc_type>",

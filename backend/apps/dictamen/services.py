@@ -117,6 +117,44 @@ def freeze_draft_for_decision(exam: Exam) -> bool:
     return updated > 0
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Helpers de reconstrucción del bundle
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _raw_field(obj: Any, key: str, default: Any = None) -> Any:
+    """Acceso defensivo: funciona con dicts (JSONField) y con modelos.
+
+    `build_bundle` reconstruye el bundle desde registros persistidos. Algunos
+    campos (`power.issues`, `power.bounding_boxes`) son JSONField (lista de
+    dicts) en el modelo actual; otros (`niza.items`) son reverse FK
+    (RelatedManager). Este helper abstrae la diferencia: si `obj` es dict,
+    usa `.get()`; si es modelo, usa `getattr()`.
+    """
+    if isinstance(obj, dict):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
+
+
+def _as_iterable(value: Any) -> list[Any]:
+    """Normaliza a lista a partir de un Manager, un JSONField o None.
+
+    - RelatedManager (reverse FK) → list(value.all())
+    - JSONField con lista/tupla   → list(value)
+    - None o cualquier otro       → []
+
+    Evita el `TypeError: 'RelatedManager' object is not iterable` que ocurría
+    con `for raw in (record.items or [])` cuando `items` es reverse FK.
+    """
+    if value is None:
+        return []
+    if hasattr(value, "all") and callable(value.all):
+        return list(value.all())
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    return []
+
+
 def build_bundle(exam: Exam) -> AnalysisBundle:
     """Reconstruye el `AnalysisBundle` desde los datos persistidos del análisis.
 
@@ -125,7 +163,11 @@ def build_bundle(exam: Exam) -> AnalysisBundle:
     se lanza un conflicto de negocio. Las interferencias se reconstruyen como
     lista (posiblemente vacía: el contrato de UI admite el estado vacío).
     """
-    niza_record = NizaValidation.objects.filter(exam=exam).first()
+    niza_record = (
+        NizaValidation.objects.filter(exam=exam)
+        .prefetch_related("items")  # evita N+1 al iterar .items.all()
+        .first()
+    )
     distinctiveness_record = DistinctivenessRecord.objects.filter(exam=exam).first()
     power_record = PowerValidation.objects.filter(exam=exam).first()
     if niza_record is None or distinctiveness_record is None or power_record is None:
@@ -146,16 +188,21 @@ def build_bundle(exam: Exam) -> AnalysisBundle:
         for interference in Interference.objects.filter(exam=exam).order_by("-score")
     ]
 
+    # `niza_record.items` es un RelatedManager (reverse FK de
+    # NizaValidationItem), NO un JSONField. `.all()` devuelve un QuerySet de
+    # modelos, por eso se accede con atributos (`.term`, `.current_class`,
+    # ...) en lugar de con `.get()`. `current_class`/`suggested_class` pueden
+    # ser None (null=True en el modelo) → fallback a 0.
     niza_items = [
         NizaItemResult(
-            term=str(raw.get("term", "") or ""),
-            current_class=int(raw.get("current_class", 0) or 0),
-            suggested_class=int(raw.get("suggested_class", 0) or 0),
-            confidence=float(raw.get("confidence", 0) or 0),
-            is_valid=bool(raw.get("is_valid")),
-            observation=str(raw.get("observation", "") or ""),
+            term=raw.term or "",
+            current_class=raw.current_class or 0,
+            suggested_class=raw.suggested_class or 0,
+            confidence=raw.confidence or 0.0,
+            is_valid=raw.is_valid,
+            observation=raw.observation or "",
         )
-        for raw in (niza_record.items or [])
+        for raw in niza_record.items.all()
     ]
 
     distinctiveness = DistinctivenessEvaluation(
@@ -181,25 +228,30 @@ def build_bundle(exam: Exam) -> AnalysisBundle:
             power_date=fields_raw.get("power_date"),
             valid_until=fields_raw.get("valid_until"),
         ),
+        # `issues` y `bounding_boxes`: si son JSONField (lista de dicts),
+        # `_as_iterable` los devuelve tal cual y `_raw_field` accede con
+        # `.get()`. Si en el futuro se modelan como reverse FK, `_as_iterable`
+        # los materializa con `.all()` y `_raw_field` con `getattr()`. El
+        # contrato del bundle queda intacto en ambos casos.
         issues=[
             PowerIssue(
-                field=str(raw.get("field", "") or ""),
-                message=str(raw.get("message", "") or ""),
-                severity=str(raw.get("severity", "WARNING") or "WARNING"),
+                field=str(_raw_field(raw, "field", "") or ""),
+                message=str(_raw_field(raw, "message", "") or ""),
+                severity=str(_raw_field(raw, "severity", "WARNING") or "WARNING"),
             )
-            for raw in (power_record.issues or [])
+            for raw in _as_iterable(power_record.issues)
         ],
         bounding_boxes=[
             OcrBoundingBox(
-                field=str(raw.get("field", "") or ""),
-                label=str(raw.get("label", "") or ""),
-                x=float(raw.get("x", 0) or 0),
-                y=float(raw.get("y", 0) or 0),
-                width=float(raw.get("width", 0) or 0),
-                height=float(raw.get("height", 0) or 0),
-                confidence=float(raw.get("confidence", 0) or 0),
+                field=str(_raw_field(raw, "field", "") or ""),
+                label=str(_raw_field(raw, "label", "") or ""),
+                x=float(_raw_field(raw, "x", 0) or 0),
+                y=float(_raw_field(raw, "y", 0) or 0),
+                width=float(_raw_field(raw, "width", 0) or 0),
+                height=float(_raw_field(raw, "height", 0) or 0),
+                confidence=float(_raw_field(raw, "confidence", 0) or 0),
             )
-            for raw in (power_record.bounding_boxes or [])
+            for raw in _as_iterable(power_record.bounding_boxes)
         ],
         ocr_confidence=power_record.ocr_confidence or 0.0,
     )

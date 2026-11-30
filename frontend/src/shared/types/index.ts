@@ -106,7 +106,12 @@ export interface ExamSummary {
   applicantName: string;
   nizaClass: number;
   status: ExamStatus;
-  /** Confianza global de la IA (0-100). null si aún no se ha analizado. */
+  /**
+   * Confianza global de la IA en escala 0.0-1.0 (coincide con
+   * `Exam.ai_confidence` en backend y con `compute_ai_confidence`).
+   * `ScoreBadge` multiplica por 100 para mostrar el porcentaje.
+   * null si aún no se ha analizado.
+   */
   aiConfidence: number | null;
   filedAt: string;
   updatedAt: string;
@@ -181,6 +186,29 @@ export interface NizaValidation {
 
 export type DistinctivenessLevel = 'HIGH' | 'MEDIUM' | 'LOW' | 'NONE';
 
+/**
+ * Veredicto de un criterio de distintividad respecto a la capacidad
+ * distintiva del signo.
+ */
+export type CriterionImpact = 'STRENGTHENS' | 'WEAKENS' | 'NEUTRAL';
+
+/** Paso de la traza de razonamiento del modelo (traza auditable). */
+export interface ReasoningStep {
+  title: string;
+  detail: string;
+}
+
+/** Criterio ponderado por el motor, con veredicto y evidencia. */
+export interface DistinctivenessCriterion {
+  /** Clave estable del criterio: GENERIC_TERM, DESCRIPTIVE_TERM, ... */
+  key: string;
+  label: string;
+  impact: CriterionImpact;
+  /** Evidencia específica: qué término, qué catálogo, qué clase. */
+  evidence: string;
+  source?: string;
+}
+
 export interface DistinctivenessResult {
   level: DistinctivenessLevel;
   isGeneric: boolean;
@@ -190,6 +218,14 @@ export interface DistinctivenessResult {
   explanation: string;
   normativeReference: string;
   suggestions: string[];
+  /**
+   * Traza de decisión del modelo (por qué llegó a `level`). Opcional por
+   * compatibilidad: si un backend antiguo no la envía, el tab oculta las
+   * secciones "Cómo llegó a esta decisión" y "Criterios evaluados".
+   */
+  reasoningSteps?: ReasoningStep[];
+  criteria?: DistinctivenessCriterion[];
+  modelVersion?: string;
 }
 
 /* ------------------------- Documentación / Poder -------------------------- */
@@ -293,7 +329,11 @@ export type AuditAction =
   | 'USER_CREATED'
   | 'USER_UPDATED'
   | 'USER_DELETED'
-  | 'BATCH_UPLOADED';
+  | 'BATCH_UPLOADED'
+  | 'DOCUMENT_UPLOADED'
+  | 'PII_KEY_ROTATED'
+  | 'FEEDBACK_RETENTION_PURGED'
+  | 'BATCH_RESULTS_PURGED';
 
 export interface AuditEvent {
   id: string;
@@ -317,6 +357,14 @@ export interface JobStatus {
   stage?: string;
   result?: { examId: string; aiConfidence: number } | null;
   error?: string | null;
+  /**
+   * Última actualización del job (ISO 8601). Usado por el race guard del
+   * detalle del examen para descartar jobs viejos recuperados de
+   * sessionStorage. Opcional por compatibilidad: si un backend antiguo no
+   * lo envía, el race guard se desactiva silenciosamente (comportamiento
+   * previo).
+   */
+  updatedAt?: string;
 }
 
 /* -------------------------------- Admin ----------------------------------- */

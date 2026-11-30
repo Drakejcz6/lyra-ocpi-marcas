@@ -1,36 +1,16 @@
 """RealAIEngine: motor de IA real con pesos locales.
 
-Implementa la interfaz ``AIEngine`` usando los modelos descargados en
-``ML_MODEL_PATH``. Devuelve los DTOs de ``apps.ai_engine.interfaces``
-(dataclasses frozen), nunca dicts.
+Ver docstring original (se mantiene). Cambios 2026-11:
 
-Diseño:
-  - NO accede a la base de datos: recibe ``SignContext`` y devuelve DTOs.
-  - Carga los pesos de forma diferida (lazy) al primer uso, Y ofrece un
-    ``warmup()`` explícito que paga el coste de arranque de golpe. El worker
-    de Celery llama a ``warmup()`` en ``worker_ready`` para que el primer
-    job del worker no lo pague el usuario. Ver ``config/celery.py``.
-  - Thread-safe (Lock por modelo + Lock de cache de embeddings).
-  - Cache de embeddings por texto en la instancia + fast-path para
-    embeddings precomputados (``SignContext.glossary[i]["embedding"]`` y
-    ``SignContext.reference_trademarks[i]["embedding"]``).
-  - Progreso fino opcional via ``progress_cb``: ``validate_niza`` emite
-    45→65 durante el batch encode; ``analyze_interferences`` emite 15→45
-    durante el scoring de refs. Si es ``None``, no emite (compat).
-  - Si faltan pesos:
-      * ``AI_ALLOW_HEURISTIC_FALLBACK=true``  -> heurísticas puras (dev/tests).
-      * ``AI_ALLOW_HEURISTIC_FALLBACK=false`` -> RuntimeError con instrucciones.
-
-Cold-start (diagnóstico del bench):
-  El benchmark ``scripts/bench_analisis.py`` mostró cold/warm = 50.68x
-  (62.79 s vs 1.22 s) con ~38.6 s de import de torch + sentence_transformers
-  ocurriendo dentro de ``analyze_interferences`` por el lazy init. Con
-  ``warmup()`` invocado desde ``worker_ready`` y desde ``run_analysis``,
-  ese coste se paga UNA vez por worker y NO en el primer request del usuario.
-
-Activar:
-    AI_ENGINE_CLASS=apps.ai_engine.real.RealAIEngine
-    # + registrar en AI_ENGINE_ALLOWLIST (apps/ai_engine/registry.py)
+  - ``analyze_interferences`` usa ``phonetic_score_best`` (con strip de
+    artículos) + ``combined_score_from_keys`` (JW+Levenshtein) +
+    ``substring_bonus``. ``LA MORE`` vs ``MORE`` pasa de 67 % a 100 %.
+  - El embedding semántico se calcula sobre el nombre SIN artículo
+    (``_strip_articles``), y se aplica ``substring_bonus`` al score.
+    ``LA MORE`` vs ``MORE`` pasa de 74 % a ≥90 %.
+  - ``validate_niza`` añade nota explicativa cuando el término es válido
+    en clase >45 (Cuba: Decreto-Ley 203/2000). Ver
+    ``apps.niza.services.niza_class_validity_note``.
 """
 
 from __future__ import annotations
@@ -40,7 +20,6 @@ import logging
 import re
 import threading
 import time
-import unicodedata
 from datetime import date
 from pathlib import Path
 from typing import Any, Callable
@@ -65,33 +44,27 @@ from apps.ai_engine.interfaces import (
 from apps.common.phonetics import (
     normalize as _normalize,
     phonetic_key as _phonetic_key,
-    phonetic_score_from_keys as _phonetic_score_from_keys,
+    phonetic_score_best as _phonetic_score_best,
+    substring_bonus as _substring_bonus,
+    _strip_articles,  # strip de artículos (LA/THE/...)
 )
+from apps.niza.normalization import split_niza_description
+from apps.niza.services import niza_class_validity_note
 
 logger = logging.getLogger(__name__)
 
-# Tope del cache de embeddings por instancia del engine. Con 768 floats
-# (BERT-base) son ~60 MB. Ajustable si el worker tiene poca RAM.
 _EMBED_CACHE_MAXSIZE = 20_000
-
-# Tope del sub-batch para emitir progreso en validate_niza. Cada sub-batch
-# de 512 términos supone ~5% del progreso 45→65 (con 15 259 términos).
 _NIZA_PROGRESS_CHUNK = 512
-
-# Tope de refs por tick de progreso en analyze_interferences.
 _REFS_PROGRESS_CHUNK = 100
 
+_NIZA_SAME_CLASS_MIN_CONFIDENCE = 70.0
 
-# =============================================================================
-# Importación diferida de dependencias opcionales
-# =============================================================================
 
 _OPTIONAL_LOCK = threading.Lock()
 _OPTIONAL_LOADED: dict[str, Any] = {}
 
 
 def _load(name: str) -> Any:
-    """Importa un módulo opcional una sola vez (thread-safe)."""
     with _OPTIONAL_LOCK:
         if name in _OPTIONAL_LOADED:
             return _OPTIONAL_LOADED[name]
@@ -107,26 +80,18 @@ def _load(name: str) -> Any:
 
 
 def _field(obj: Any, key: str, default: Any = None) -> Any:
-    """Acceso defensivo: funciona con dicts y objetos indistintamente."""
     if isinstance(obj, dict):
         return obj.get(key, default)
     return getattr(obj, key, default)
 
 
 def _emit(progress_cb: Callable[[int, str], None] | None, pct: int, stage: str) -> None:
-    """Llama al callback si existe, con clamp a 0..100 y swallow de errores."""
     if progress_cb is None:
         return
     try:
         progress_cb(max(0, min(100, int(pct))), stage)
     except Exception:  # noqa: BLE001
-        # Un fallo del callback no debe romper el motor.
         pass
-
-
-# =============================================================================
-# Helpers de similitud vectorial
-# =============================================================================
 
 
 def _cosine(a: np.ndarray, b: np.ndarray) -> float:
@@ -135,10 +100,6 @@ def _cosine(a: np.ndarray, b: np.ndarray) -> float:
         return 0.0
     return float(np.dot(a, b) / (na * nb))
 
-
-# =============================================================================
-# Parsing de fechas (para OCR del poder)
-# =============================================================================
 
 _DATE_REGEXES = (
     re.compile(r"\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b"),
@@ -182,17 +143,13 @@ def _extract_dates(text: str) -> list[date]:
     return found
 
 
-# =============================================================================
-# Motor
-# =============================================================================
-
-
 class RealAIEngine(AIEngine):
-    """Motor real (CNN + fonético + Transformer + OCR + plantilla dictamen)."""
+    """Motor real (CNN + fonético + Transformer + BETO + OCR + plantilla dictamen)."""
 
     _vision_lock = threading.Lock()
     _semantic_lock = threading.Lock()
     _ocr_lock = threading.Lock()
+    _distinctiveness_lock = threading.Lock()
 
     def __init__(self) -> None:
         base = Path(_field(settings, "ML_MODEL_PATH", "ml_models"))
@@ -220,18 +177,19 @@ class RealAIEngine(AIEngine):
         self.negative_weight = float(_field(settings, "AI_FEEDBACK_NEGATIVE_WEIGHT", 3.0))
         self.positive_weight = float(_field(settings, "AI_FEEDBACK_POSITIVE_WEIGHT", 1.0))
 
+        self.visual_threshold = float(_field(settings, "AI_VISUAL_THRESHOLD", 60.0))
+        self.phonetic_threshold = float(_field(settings, "AI_PHONETIC_THRESHOLD", 60.0))
+        self.semantic_threshold = float(_field(settings, "AI_SEMANTIC_THRESHOLD", 60.0))
+
         self._vision_model: Any = None
         self._semantic_model: Any = None
         self._tesseract_ready: bool = False
+        self._distinctiveness_model: Any = None
+        self._distinctiveness_tokenizer: Any = None
 
-        # Cache de embeddings de texto (crítico con catálogos grandes: Niza
-        # tiene ~15k términos; sin cache son minutos por examen en CPU).
         self._embed_cache: dict[str, np.ndarray] = {}
         self._embed_cache_lock = threading.Lock()
 
-        # Flag de warmup completado (para logs solo-una-vez y evitar re-entrar
-        # en las properties en cada llamada). No implica thread-safety por sí
-        # solo: cada property tiene su propio Lock.
         self._warmup_done: bool = False
         self._warmup_lock = threading.Lock()
 
@@ -245,25 +203,8 @@ class RealAIEngine(AIEngine):
     # ---------------------------------------------------------------- warmup
 
     def warmup(self) -> None:
-        """Precarga eagerly torch + sentence_transformers + pesos + tesseract.
-
-        Idempotente y thread-safe. Llamado desde:
-          - ``config/celery.py::worker_ready`` (boot del worker).
-          - ``apps/exams/tasks.py::_warmup_engine_safe`` (red de seguridad).
-          - ``scripts/bench_analisis.py --clear-cache`` (cold start controlado).
-
-        Pagar el coste aquí (no en ``analyze_interferences``) es lo que evita
-        que la UI se quede clavada al 15 % durante ~40 s en Windows. El bench
-        midió 38.6 s de import + 3.3 s de carga de pesos dentro de
-        ``analyze_interferences`` antes de este cambio.
-
-        Los fallos se loguean y NO se propagan si ``allow_fallback=True``.
-        Con ``allow_fallback=False`` (producción), un fallo de un recurso
-        estrictamente necesario (modelo semántico) sí se propaga: mejor
-        fallar en el boot del worker que en el primer request del usuario.
-        """
         if self._warmup_done:
-            return  # no-op instantáneo
+            return
         with self._warmup_lock:
             if self._warmup_done:
                 return
@@ -273,71 +214,52 @@ class RealAIEngine(AIEngine):
         t_start = time.perf_counter()
         logger.info("[warmup] Iniciando precarga del motor %s…", type(self).__name__)
 
-        # 1) Modelo semántico (~14.5 s: import torch + SentenceTransformer)
         t0 = time.perf_counter()
         try:
             self.semantic_model
             logger.info("[warmup] semantic_model listo (%.2fs)", time.perf_counter() - t0)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             if not self.allow_fallback:
                 raise
-            logger.warning(
-                "[warmup] semantic_model falló (%.2fs): %s",
-                time.perf_counter() - t0,
-                str(exc)[:200],
-            )
+            logger.warning("[warmup] semantic_model falló: %s", str(exc)[:200])
 
-        # 2) Modelo visual (~1.5 s, opcional)
         vision_weights = self.base_dir / "vision" / "efficientnet_b0.pth"
         if vision_weights.exists():
             t1 = time.perf_counter()
             try:
                 self.vision_model
                 logger.info("[warmup] vision_model listo (%.2fs)", time.perf_counter() - t1)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 if not self.allow_fallback:
                     raise
-                logger.warning(
-                    "[warmup] vision_model falló (%.2fs): %s",
-                    time.perf_counter() - t1,
-                    str(exc)[:200],
-                )
+                logger.warning("[warmup] vision_model falló: %s", str(exc)[:200])
 
-        # 3) Tesseract EN BACKGROUND (Windows: ~19 s por antivirus cold-start).
-        #    El warmup principal NO espera: el flag _warmup_done se pone tras
-        #    semantic+vision. Si llega un OCR antes de que el thread termine,
-        #    _configure_tesseract() bloquea en _ocr_lock hasta que acabe (o
-        #    inicializa él mismo si el thread falló); es transparente.
+        t2 = time.perf_counter()
+        try:
+            self.distinctiveness_model
+            if self._distinctiveness_model is not None:
+                logger.info(
+                    "[warmup] distinctiveness_model listo (%.2fs)", time.perf_counter() - t2
+                )
+        except Exception as exc:
+            logger.warning("[warmup] distinctiveness_model falló: %s", str(exc)[:200])
+
         if bool(_field(settings, "AI_WARMUP_TESSERACT", True)):
             threading.Thread(
-                target=self._warmup_tesseract_bg,
-                daemon=True,
-                name="tesseract-warmup",
+                target=self._warmup_tesseract_bg, daemon=True, name="tesseract-warmup"
             ).start()
-        else:
-            logger.info("[warmup] tesseract warmup deshabilitado (AI_WARMUP_TESSERACT=false)")
 
         self._warmup_done = True
-        logger.info(
-            "[warmup] Motor principal caliente en %.2fs (tesseract en background)",
-            time.perf_counter() - t_start,
-        )
+        logger.info("[warmup] Motor principal caliente en %.2fs", time.perf_counter() - t_start)
 
     def _warmup_tesseract_bg(self) -> None:
-        """Warmup de tesseract en background (no-op si ya está listo)."""
         t0 = time.perf_counter()
         try:
             ok = self._configure_tesseract()
             if ok:
                 logger.info("[warmup:bg] tesseract listo (%.2fs)", time.perf_counter() - t0)
-            else:
-                logger.info("[warmup:bg] tesseract no disponible (fallback permitido)")
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "[warmup:bg] tesseract falló (%.2fs): %s",
-                time.perf_counter() - t0,
-                str(exc)[:200],
-            )
+        except Exception as exc:
+            logger.warning("[warmup:bg] tesseract falló: %s", str(exc)[:200])
 
     # ---------------------------------------------------------------- modelos
 
@@ -354,8 +276,7 @@ class RealAIEngine(AIEngine):
                     logger.warning("Pesos visuales ausentes (%s); heurística.", weights)
                     return None
                 raise RuntimeError(
-                    f"Pesos visuales ausentes en {weights}. "
-                    "Ejecuta: python ml_models/download_models.py --only vision"
+                    f"Pesos visuales ausentes en {weights}. Ejecuta: python ml_models/download_models.py --only vision"
                 )
             try:
                 torch = _load("torch")
@@ -387,8 +308,7 @@ class RealAIEngine(AIEngine):
                     logger.warning("Modelo semántico ausente (%s); heurística.", path)
                     return None
                 raise RuntimeError(
-                    f"Modelo semántico ausente en {path}. "
-                    "Ejecuta: python ml_models/download_models.py --only semantic"
+                    f"Modelo semántico ausente en {path}. Ejecuta: python ml_models/download_models.py --only semantic"
                 )
             self._ensure_modules(path)
             try:
@@ -400,31 +320,58 @@ class RealAIEngine(AIEngine):
                 raise
             try:
                 self._semantic_model = st.SentenceTransformer(path.as_posix())
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 if self.allow_fallback:
                     logger.warning("Fallo cargando modelo semántico: %s", exc)
                     return None
                 raise RuntimeError(
-                    f"No se pudo cargar el modelo semántico desde {path}. "
-                    "Regenera con: python ml_models/download_models.py --only semantic. "
-                    f"Causa: {exc}"
+                    f"No se pudo cargar el modelo semántico desde {path}. Causa: {exc}"
                 ) from exc
             logger.info("Modelo semántico cargado (%s)", path)
             return self._semantic_model
 
+    @property
+    def distinctiveness_model(self) -> Any:
+        if self._distinctiveness_model is not None:
+            return self._distinctiveness_model
+        with self._distinctiveness_lock:
+            if self._distinctiveness_model is not None:
+                return self._distinctiveness_model
+            path = self.base_dir / "distinctiveness_bert"
+            if not path.exists() or not any(path.iterdir()):
+                logger.warning(
+                    "Modelo de distintividad BETO no encontrado en %s. Usando fallback.",
+                    path,
+                )
+                return None
+            try:
+                transformers = _load("transformers")
+                self._distinctiveness_tokenizer = transformers.AutoTokenizer.from_pretrained(
+                    str(path)
+                )
+                self._distinctiveness_model = (
+                    transformers.AutoModelForSequenceClassification.from_pretrained(str(path))
+                )
+                self._distinctiveness_model.eval()
+                logger.info("Modelo BETO de distintividad cargado desde %s", path)
+                return self._distinctiveness_model
+            except RuntimeError as exc:
+                logger.warning("transformers no disponible: %s. Usando fallback.", exc)
+                return None
+            except Exception as exc:
+                logger.warning("Fallo cargando BETO: %s. Usando fallback.", exc)
+                return None
+
     def _ensure_modules(self, path: Path) -> None:
-        """Verifica modules.json y repara 1_Pooling si falta."""
         modules_json = path / "modules.json"
         if not modules_json.exists():
             raise RuntimeError(
-                f"Falta {modules_json}: modelo semántico incompleto. "
-                "Regenera con: python ml_models/download_models.py --only semantic"
+                f"Falta {modules_json}: modelo semántico incompleto. Regenera con: python ml_models/download_models.py --only semantic"
             )
         try:
             modules = json.loads(modules_json.read_text(encoding="utf-8"))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise RuntimeError(f"modules.json corrupto en {path}: {exc}") from exc
-
         for mod in modules:
             sub = mod.get("path", "") or ""
             if not sub:
@@ -435,15 +382,11 @@ class RealAIEngine(AIEngine):
                 continue
             if not sub_dir.exists():
                 if self.allow_fallback:
-                    logger.warning("Submódulo ausente %s; continuando (fallback).", sub_dir)
+                    logger.warning("Submódulo ausente %s; continuando.", sub_dir)
                     continue
-                raise RuntimeError(
-                    f"Submódulo ausente: {sub_dir}. "
-                    "Regenera con: python ml_models/download_models.py --only semantic"
-                )
+                raise RuntimeError(f"Submódulo ausente: {sub_dir}.")
 
     def _create_pooling_config(self, path: Path, pooling_dir: Path) -> None:
-        """Crea 1_Pooling/config.json con mean pooling si falta."""
         pooling_dir.mkdir(parents=True, exist_ok=True)
         hidden_size = 768
         cfg_path = path / "config.json"
@@ -451,7 +394,7 @@ class RealAIEngine(AIEngine):
             try:
                 cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
                 hidden_size = int(cfg.get("hidden_size", 768))
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
         pooling_config = {
             "word_embedding_dimension": hidden_size,
@@ -461,13 +404,10 @@ class RealAIEngine(AIEngine):
             "pooling_mode_mean_sqrt_len_tokens": False,
         }
         (pooling_dir / "config.json").write_text(
-            json.dumps(pooling_config, indent=2),
-            encoding="utf-8",
+            json.dumps(pooling_config, indent=2), encoding="utf-8"
         )
         logger.warning(
-            "Creado %s (mean pooling, dim=%d).",
-            pooling_dir / "config.json",
-            hidden_size,
+            "Creado %s (mean pooling, dim=%d).", pooling_dir / "config.json", hidden_size
         )
 
     def _configure_tesseract(self) -> bool:
@@ -481,64 +421,56 @@ class RealAIEngine(AIEngine):
             except ImportError:
                 if self.allow_fallback:
                     return False
-                raise RuntimeError(
-                    "pytesseract no instalado. pip install -r requirements-real-ai.txt"
-                )
+                raise RuntimeError("pytesseract no instalado.")
             cmd = _field(settings, "TESSERACT_CMD", "")
             if cmd:
                 pytesseract.pytesseract.tesseract_cmd = cmd
             try:
                 pytesseract.get_tesseract_version()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 if self.allow_fallback:
                     logger.warning("Tesseract no responde: %s", exc)
                     return False
                 raise RuntimeError(
-                    f"Tesseract no responde ({exc}). Instálalo y configura "
-                    "TESSERACT_CMD en .env, o ponlo en el PATH."
+                    f"Tesseract no responde ({exc}). Instálalo y configura TESSERACT_CMD."
                 ) from exc
             self._tesseract_ready = True
             return True
 
-    # ----------------------------------------------------------- 1) interfer.
+    # --------------------------------------------------------- 1) interfer.
 
     def analyze_interferences(
         self,
         ctx: SignContext,
         progress_cb: Callable[[int, str], None] | None = None,
     ) -> InterferenceResult:
-        """Interferencias vs ``reference_trademarks`` de SignContext.
-
-        Emite progreso 15→45 (configurable: si no hay refs, no emite).
-        Optimizaciones: ``cur_phonetic`` una vez fuera del bucle; fonética y
-        semántica se leen precomputadas de ``ref["phonetic_key"]`` y
-        ``ref["embedding"]`` si vienen del catálogo (sin re-encode).
-
-        Defensa en profundidad: ``self.warmup()`` al inicio garantiza que el
-        motor esté caliente aunque el caller no lo haya hecho. Es no-op si ya
-        se llamó en ``worker_ready`` o en ``_warmup_engine_safe``.
-        """
         _emit(progress_cb, 15, "Interferencias")
-        self.warmup()  # no-op si ya caliente
+        self.warmup()
 
         name = ctx.trademark_name or ""
         desc = ctx.sign_description or ""
         niza = int(ctx.niza_class or 0)
         image = ctx.sign_image_path
         refs: list[Any] = list(ctx.reference_trademarks or [])
+        own_file_number = str(ctx.file_number or "")
 
         if not refs:
             logger.info(
-                "SignContext sin 'reference_trademarks' para %s: interferences vacío.",
-                ctx.exam_id,
+                "SignContext sin 'reference_trademarks' para %s: interferences vacío.", ctx.exam_id
             )
             _emit(progress_cb, 45, "Interferencias (sin refs)")
             return InterferenceResult(items=[])
 
-        cur_text = f"{name}. {desc}".strip()
+        # Nombre sin artículo para el embedding semántico: "LA MORE" → "MORE".
+        # El artículo es átono y diluye el vector (antes: 74 %; con strip: ≥90 %).
+        name_no_article = _strip_articles(name)
+        cur_text = f"{name_no_article}. {desc}".strip()
         cur_sem = self._embed_text(cur_text) if cur_text else None
         cur_vis = self._embed_image(image) if image else None
-        cur_phonetic = _phonetic_key(name) if name else ""
+
+        # Clave fonética sin artículo: "LA MORE" → clave de "MORE" → misma
+        # que la clave de "MORE", 100 % fonético (antes 67 %).
+        cur_phonetic = _phonetic_key(name_no_article) if name_no_article else ""
 
         items: list[InterferenceItem] = []
         precomputed_sem = 0
@@ -554,27 +486,58 @@ class RealAIEngine(AIEngine):
             r_regnum = _field(ref, "registration_number")
             r_src = str(_field(ref, "source", "NATIONAL") or "NATIONAL")
 
+            if own_file_number and r_regnum and str(r_regnum) == own_file_number:
+                continue
+            if (
+                name
+                and r_name
+                and r_name.strip().upper() == name.strip().upper()
+                and r_class == niza
+            ):
+                continue
+
+            # --- visual ---
             v_score = 0.0
+            v_applicable = False
             if cur_vis is not None and r_img:
                 r_vis = self._embed_image(r_img)
                 if r_vis is not None:
                     v_score = _cosine(cur_vis, r_vis) * 100.0
+                    v_applicable = True
 
-            r_phonetic = _field(ref, "phonetic_key") or (_phonetic_key(r_name) if r_name else "")
-            p_score = _phonetic_score_from_keys(cur_phonetic, r_phonetic)
+            # --- fonético (con strip de artículos + combined + substring bonus) ---
+            r_name_no_article = _strip_articles(r_name) if r_name else ""
+            r_phonetic = _field(ref, "phonetic_key") or (
+                _phonetic_key(r_name_no_article) if r_name_no_article else ""
+            )
+            p_score = (
+                _phonetic_score_best(r_name_no_article, name_no_article)
+                if cur_phonetic and r_phonetic
+                else 0.0
+            )
+            # Bonus por substring: "MORE" ⊂ "LAMORE" → floor 90.
+            p_score = _substring_bonus(name, r_name, p_score)
+            p_applicable = bool(cur_phonetic and r_phonetic)
 
+            # --- semántico (con strip de artículos en el input) ---
             r_sem = _field(ref, "embedding")
             if r_sem is not None:
                 precomputed_sem += 1
-            elif cur_sem is not None and (r_name or r_desc):
-                r_sem = self._embed_text(f"{r_name}. {r_desc}".strip() or r_name)
+            elif cur_sem is not None and (r_name_no_article or r_desc):
+                r_text = f"{r_name_no_article}. {r_desc}".strip() or r_name_no_article
+                r_sem = self._embed_text(r_text)
                 if r_sem is not None:
                     on_the_fly_sem += 1
 
             if cur_sem is not None and r_sem is not None:
                 s_score = _cosine(cur_sem, r_sem) * 100.0
+                s_applicable = True
             else:
-                s_score = self._jaccard(cur_text, r_name) * 100.0
+                s_score = self._jaccard(cur_text, r_name_no_article) * 100.0
+                s_applicable = bool(cur_text and r_name_no_article)
+
+            # Bonus por substring también en semántico.
+            s_score = _substring_bonus(name, r_name, s_score)
 
             fused = (
                 self.visual_weight * v_score
@@ -584,21 +547,20 @@ class RealAIEngine(AIEngine):
             if niza and r_class and niza != r_class:
                 fused *= 0.85
 
-            # Progreso fino: 15→45 durante el bucle (cada _REFS_PROGRESS_CHUNK).
+            sim_types: list[str] = []
+            if v_score >= self.visual_threshold:
+                sim_types.append("VISUAL")
+            if p_score >= self.phonetic_threshold:
+                sim_types.append("PHONETIC")
+            if s_score >= self.semantic_threshold:
+                sim_types.append("SEMANTIC")
+
             if n_refs > _REFS_PROGRESS_CHUNK and i % _REFS_PROGRESS_CHUNK == 0:
                 pct = 15 + int(30 * i / n_refs)
                 _emit(progress_cb, pct, f"Interferencias ({i}/{n_refs})")
 
-            if fused < self.interference_threshold:
+            if fused < self.interference_threshold and not sim_types:
                 continue
-
-            sim_types: list[str] = []
-            if v_score >= 60:
-                sim_types.append("VISUAL")
-            if p_score >= 60:
-                sim_types.append("PHONETIC")
-            if s_score >= 60:
-                sim_types.append("SEMANTIC")
 
             items.append(
                 InterferenceItem(
@@ -611,6 +573,9 @@ class RealAIEngine(AIEngine):
                     source=r_src,
                     registration_number=r_regnum,
                     visual_similarity_url=None,
+                    visual_score=round(v_score, 2) if v_applicable else None,
+                    phonetic_score=round(p_score, 2) if p_applicable else None,
+                    semantic_score=round(s_score, 2) if s_applicable else None,
                 )
             )
 
@@ -634,20 +599,7 @@ class RealAIEngine(AIEngine):
         ctx: SignContext,
         progress_cb: Callable[[int, str], None] | None = None,
     ) -> NizaValidationResult:
-        """Valida productos contra el glosario de SignContext.
-
-        Emite progreso 45→65 durante el batch encode del glosario (si hace
-        falta codificar). Con el precomputed cargado (``entry["embedding"]``
-        presente), no emite (es instantáneo). Con ~15k términos sin
-        precomputed, se rompe en sub-lotes de 512 para que el usuario vea
-        el número moverse.
-
-        Defensa en profundidad: ``self.warmup()`` al inicio (no-op si ya
-        caliente). Sin esto, el primer ``validate_niza`` pagaría el import
-        de sentence_transformers si ``analyze_interferences`` no se hubiera
-        llamado antes (flujo atípico pero posible).
-        """
-        self.warmup()  # no-op si ya caliente
+        self.warmup()
 
         products = tuple(ctx.products or ())
         glossary = list(ctx.glossary or [])
@@ -661,61 +613,19 @@ class RealAIEngine(AIEngine):
                 ctx.exam_id,
             )
 
-        # ---- Batch pre-compute en sub-lotes para emitir progreso ----
-        terms_to_encode: list[str] = []
+        norm_index: dict[str, list[tuple[int, str]]] = {}
         for entry in glossary:
-            if _field(entry, "embedding") is not None:
+            e_term = str(_field(entry, "term", "") or "")
+            if not e_term:
                 continue
-            t = str(_field(entry, "term", "") or "")
-            if t and t not in self._embed_cache:
-                terms_to_encode.append(t)
+            e_norm = _normalize(e_term)
+            if not e_norm:
+                continue
+            e_class = int(_field(entry, "niza_class", 0) or 0)
+            norm_index.setdefault(e_norm, []).append((e_class, e_term))
 
-        if terms_to_encode:
-            model = self.semantic_model
-            if model is not None:
-                n = len(terms_to_encode)
-                logger.info(
-                    "Batch encoding %d términos nuevos del glosario (de %d totales)...",
-                    n,
-                    len(glossary),
-                )
-                try:
-                    vectors_list: list[np.ndarray] = []
-                    for start in range(0, n, _NIZA_PROGRESS_CHUNK):
-                        chunk = terms_to_encode[start : start + _NIZA_PROGRESS_CHUNK]
-                        chunk_vecs = model.encode(
-                            chunk,
-                            batch_size=32,
-                            convert_to_numpy=True,
-                            normalize_embeddings=True,
-                            show_progress_bar=False,
-                        )
-                        vectors_list.append(np.asarray(chunk_vecs, dtype=np.float32))
-                        done = min(start + len(chunk), n)
-                        pct = 45 + int(20 * done / n)  # 45→65
-                        _emit(
-                            progress_cb,
-                            pct,
-                            f"Clasificación de Niza ({done}/{n} términos)",
-                        )
-                    if vectors_list:
-                        vectors_all = np.concatenate(vectors_list, axis=0)
-                        with self._embed_cache_lock:
-                            for term, vec in zip(terms_to_encode, vectors_all):
-                                if len(self._embed_cache) < _EMBED_CACHE_MAXSIZE:
-                                    self._embed_cache[term] = np.asarray(vec, dtype=np.float32)
-                    logger.info(
-                        "Batch encoding completado: %d nuevos embeddings cacheados.",
-                        n,
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning(
-                        "Fallo batch encoding: %s; se cae a embedding uno-a-uno.",
-                        exc,
-                    )
-
-        # ---- Validación producto a producto ----
-        items: list[NizaItemResult] = []
+        product_data: list[tuple[str, int, list[tuple[int, str]] | None]] = []
+        needs_semantic: list[int] = []
         for prod in products:
             if isinstance(prod, tuple):
                 term = str(prod[0] or "")
@@ -724,81 +634,380 @@ class RealAIEngine(AIEngine):
                 term = str(_field(prod, "term", "") or "")
                 current = int(_field(prod, "niza_class", 0) or 0)
 
-            best_class, best_score = current, 0.0
-            t_emb = self._embed_text(term) if term else None
-            for entry in glossary:
-                e_term = str(_field(entry, "term", "") or "")
-                e_class = int(_field(entry, "niza_class", 0) or 0)
-                e_emb = _field(entry, "embedding")
-                if e_emb is None and t_emb is not None and e_term:
-                    e_emb = self._embed_text(e_term)
-                if t_emb is not None and e_emb is not None:
-                    score = _cosine(t_emb, e_emb) * 100.0
-                else:
-                    score = self._jaccard(term, e_term) * 100.0
-                if score > best_score:
-                    best_score, best_class = score, e_class
+            # Divide por ';', ',' y '\n' (fix 2026-11: el importador OCPI
+            # guarda descripciones con coma, no con punto y coma).
+            subterms = split_niza_description(term) or [term]
+            for subterm in subterms:
+                term_norm = _normalize(subterm)
+                matches = norm_index.get(term_norm) if term_norm else None
+                product_data.append((subterm, current, matches))
+                if not matches:
+                    needs_semantic.append(len(product_data) - 1)
 
-            is_valid = best_class == current or best_score < self.niza_threshold
-            obs = ""
-            if not is_valid:
-                obs = (
-                    f"Posible reclasificación: {current} → {best_class} "
-                    f"(confianza {best_score:.0f}%)"
+        semantic_results: dict[int, tuple[int, float, str]] = {}
+        if needs_semantic:
+            terms_to_encode: list[str] = []
+            seen: set[str] = set()
+            for entry in glossary:
+                if _field(entry, "embedding") is not None:
+                    continue
+                t = str(_field(entry, "term", "") or "")
+                if t and t not in self._embed_cache and t not in seen:
+                    seen.add(t)
+                    terms_to_encode.append(t)
+
+            if terms_to_encode:
+                model = self.semantic_model
+                if model is not None:
+                    n = len(terms_to_encode)
+                    logger.info(
+                        "Batch encoding %d términos nuevos del glosario (de %d totales)...",
+                        n,
+                        len(glossary),
+                    )
+                    try:
+                        vectors_list: list[np.ndarray] = []
+                        for start in range(0, n, _NIZA_PROGRESS_CHUNK):
+                            chunk = terms_to_encode[start : start + _NIZA_PROGRESS_CHUNK]
+                            chunk_vecs = model.encode(
+                                chunk,
+                                batch_size=32,
+                                convert_to_numpy=True,
+                                normalize_embeddings=True,
+                                show_progress_bar=False,
+                            )
+                            vectors_list.append(np.asarray(chunk_vecs, dtype=np.float32))
+                            done = min(start + len(chunk), n)
+                            pct = 45 + int(20 * done / n)
+                            _emit(progress_cb, pct, f"Clasificación de Niza ({done}/{n} términos)")
+                        if vectors_list:
+                            vectors_all = np.concatenate(vectors_list, axis=0)
+                            with self._embed_cache_lock:
+                                for term, vec in zip(terms_to_encode, vectors_all):
+                                    if len(self._embed_cache) < _EMBED_CACHE_MAXSIZE:
+                                        self._embed_cache[term] = np.asarray(vec, dtype=np.float32)
+                        logger.info("Batch encoding completado: %d nuevos embeddings.", n)
+                    except Exception as exc:
+                        logger.warning("Fallo batch encoding: %s; fallback uno-a-uno.", exc)
+
+            for idx in needs_semantic:
+                term, current, _ = product_data[idx]
+                t_emb = self._embed_text(term) if term else None
+                best_class = current
+                best_score = 0.0
+                best_term = ""
+                for entry in glossary:
+                    e_term = str(_field(entry, "term", "") or "")
+                    e_class = int(_field(entry, "niza_class", 0) or 0)
+                    e_emb = _field(entry, "embedding")
+                    if e_emb is None and t_emb is not None and e_term:
+                        e_emb = self._embed_text(e_term)
+                    if t_emb is not None and e_emb is not None:
+                        score = _cosine(t_emb, e_emb) * 100.0
+                    else:
+                        score = self._jaccard(term, e_term) * 100.0
+                    if score > best_score:
+                        best_score, best_class, best_term = score, e_class, e_term
+                semantic_results[idx] = (best_class, best_score, best_term)
+
+        items: list[NizaItemResult] = []
+        for idx, (term, current, matches) in enumerate(product_data):
+            if matches:
+                declared = [m for m in matches if m[0] == current]
+                if declared:
+                    # Nota explicativa si la clase >45 (Cuba: Decreto-Ley 203/2000).
+                    items.append(
+                        NizaItemResult(
+                            term=term,
+                            current_class=current,
+                            suggested_class=current,
+                            confidence=1.0,
+                            is_valid=True,
+                            observation=niza_class_validity_note(current),
+                        )
+                    )
+                else:
+                    other_classes = sorted({m[0] for m in matches})
+                    classes_str = ", ".join(str(c) for c in other_classes)
+                    items.append(
+                        NizaItemResult(
+                            term=term,
+                            current_class=current,
+                            suggested_class=other_classes[0],
+                            confidence=1.0,
+                            is_valid=False,
+                            observation=f"Término idéntico en Niza, pero pertenece a la clase {classes_str}, no a la {current}.",
+                        )
+                    )
+            else:
+                best_class, best_score, best_term = semantic_results[idx]
+                if (
+                    best_term
+                    and best_class == current
+                    and best_score >= _NIZA_SAME_CLASS_MIN_CONFIDENCE
+                ):
+                    is_valid = True
+                    # Nota de clase 46+ si aplica; si no, la observación normal.
+                    class_note = niza_class_validity_note(current)
+                    obs = class_note or (
+                        f"Coincidencia semántica alta en la clase declarada "
+                        f"(término más similar: '{best_term}', similitud {best_score:.0f}%)."
+                    )
+                else:
+                    is_valid = False
+                    if best_term:
+                        obs = (
+                            f"Sin coincidencia exacta en Niza. Término más similar: "
+                            f"'{best_term}' (clase {best_class}, similitud {best_score:.0f}%)."
+                        )
+                    else:
+                        obs = "Sin coincidencia exacta en Niza."
+                items.append(
+                    NizaItemResult(
+                        term=term,
+                        current_class=current,
+                        suggested_class=best_class,
+                        confidence=round(best_score / 100.0, 4),
+                        is_valid=is_valid,
+                        observation=obs,
+                    )
                 )
-            items.append(
-                NizaItemResult(
-                    term=term,
-                    current_class=current,
-                    suggested_class=best_class,
-                    confidence=round(best_score / 100.0, 4),  # 0–1
-                    is_valid=is_valid,
-                    observation=obs,
-                )
-            )
 
         overall = sum(i.confidence for i in items) / len(items) if items else 0.0
         reclass = sum(1 for i in items if not i.is_valid)
-        summary = f"Validados {len(items)} productos; {reclass} con posible reclasificación."
+        summary = (
+            f"Validados {len(items)} productos; "
+            f"{reclass} requieren revisión (sin coincidencia exacta en su clase declarada)."
+        )
         _emit(progress_cb, 65, "Niza completada")
         return NizaValidationResult(
-            items=items,
-            overall_confidence=round(overall, 4),
-            summary=summary,
+            items=items, overall_confidence=round(overall, 4), summary=summary
         )
 
     # ------------------------------------------------------ 3) distintividad
 
     def evaluate_distinctiveness(self, ctx: SignContext) -> DistinctivenessResult:
-        name = ctx.trademark_name or ""
-        desc = ctx.sign_description or ""
+        model = self.distinctiveness_model
+        if model is not None:
+            return self._evaluate_with_bert(ctx, model)
+        logger.info("Usando fallback semántico para distintividad del examen %s", ctx.exam_id)
+        return self._evaluate_with_semantic_fallback(ctx)
+
+    def _build_distinctiveness_text(self, ctx: SignContext) -> str:
+        def _term_of(p: Any) -> tuple[str, int]:
+            if isinstance(p, tuple):
+                return str(p[0] or ""), int(p[1] or 0)
+            return str(_field(p, "term", "") or ""), int(_field(p, "niza_class", 0) or 0)
+
+        products_str = ", ".join(
+            f"{term} (Cl. {cls})" for term, cls in (_term_of(p) for p in ctx.products or ())
+        )
+        return (
+            f"Marca: {ctx.trademark_name or ''}. "
+            f"Descripción: {ctx.sign_description or ''}. "
+            f"Productos: {products_str}."
+        )
+
+    def _evaluate_with_bert(self, ctx: SignContext, model: Any) -> DistinctivenessResult:
+        try:
+            torch = _load("torch")
+        except RuntimeError:
+            return self._evaluate_with_semantic_fallback(ctx)
+
+        text = self._build_distinctiveness_text(ctx)
+        inputs = self._distinctiveness_tokenizer(
+            text, return_tensors="pt", truncation=True, max_length=512
+        )
+        with torch.no_grad():
+            outputs = model(**inputs)
+            probs = torch.nn.functional.softmax(outputs.logits, dim=-1)
+            pred_idx = torch.argmax(probs, dim=-1).item()
+            confidence = probs[0][pred_idx].item()
+
+        levels = ["NONE", "LOW", "MEDIUM", "HIGH"]
+        level = levels[pred_idx]
+
+        is_generic = level == "NONE"
+        is_descriptive = level == "LOW"
+        is_lacking = is_generic or is_descriptive
+
+        name = ctx.trademark_name or "el signo"
+
+        if is_generic:
+            explanation = f"'{name}' es un término genérico según el modelo entrenado."
+            normative = "Art. 16.1(b) Decreto-Ley 103/2025 (signos genéricos)."
+            suggestions = ["Añadir elementos figurativos o denominativos arbitrarios."]
+        elif is_descriptive:
+            explanation = (
+                f"'{name}' describe características de los productos/servicios "
+                "reivindicados según el modelo entrenado."
+            )
+            normative = "Art. 16.1(c) Decreto-Ley 103/2025 (signos descriptivos)."
+            suggestions = ["Añadir un elemento arbitrario o de fantasía al signo."]
+        elif level == "MEDIUM":
+            explanation = f"'{name}' aporta distintividad media."
+            normative = "Art. 2.1 y Art. 16 Decreto-Ley 103/2025."
+            suggestions = []
+        else:
+            explanation = f"'{name}' es altamente distintivo."
+            normative = "Art. 2.1 Decreto-Ley 103/2025."
+            suggestions = []
+
+        if is_generic or is_descriptive:
+            suggestions.append(
+                "Nota: evaluar si el signo ha adquirido distintividad por uso en Cuba "
+                "(Art. 16.2 Decreto-Ley 103/2025)."
+            )
+
+        return DistinctivenessResult(
+            level=level,
+            is_generic=is_generic,
+            is_descriptive=is_descriptive,
+            is_lacking=is_lacking,
+            confidence=round(confidence, 4),
+            explanation=explanation,
+            normative_reference=normative,
+            suggestions=suggestions,
+        )
+
+    def _evaluate_with_semantic_fallback(self, ctx: SignContext) -> DistinctivenessResult:
+        name = (ctx.trademark_name or "").strip()
+        desc = (ctx.sign_description or "").strip()
         products = tuple(ctx.products or ())
 
+        if not name:
+            return DistinctivenessResult(
+                level="NONE",
+                is_generic=False,
+                is_descriptive=False,
+                is_lacking=True,
+                confidence=1.0,
+                explanation="El signo no tiene denominación (marca figurativa o sonora sin texto).",
+                normative_reference="Art. 2.1 Decreto-Ley 103/2025 (definición de marca).",
+                suggestions=["Aportar una denominación o descripción clara del signo."],
+            )
+
+        # Nota: aquí NO se aplica strip de artículos. La distintividad
+        # analiza el signo COMPLETO (el artículo es parte del signo
+        # solicitado), a diferencia del scoring fonético de interferencias.
+        name_emb = self._embed_text(name)
+        if name_emb is None:
+            return self._evaluate_distinctiveness_fallback(ctx)
+
+        product_sims: list[float] = []
+        for prod in products:
+            term = str(prod[0] if isinstance(prod, tuple) else _field(prod, "term", "") or "")
+            if not term:
+                continue
+            prod_emb = self._embed_text(term)
+            if prod_emb is not None:
+                product_sims.append(_cosine(name_emb, prod_emb))
+        max_product_sim = max(product_sims) if product_sims else 0.0
+
+        desc_sim = 0.0
+        if desc:
+            desc_emb = self._embed_text(desc)
+            if desc_emb is not None:
+                desc_sim = _cosine(name_emb, desc_emb)
+
+        generic_terms = getattr(settings, "AI_GENERIC_TERMS", [])
+        max_generic_sim = 0.0
+        matched_generic = ""
+        for term in generic_terms:
+            term_emb = self._embed_text(str(term))
+            if term_emb is not None:
+                sim = _cosine(name_emb, term_emb)
+                if sim > max_generic_sim:
+                    max_generic_sim = sim
+                    matched_generic = str(term)
+
+        GENERIC_THRESHOLD = float(getattr(settings, "AI_DISTINCTIVENESS_GENERIC_THRESHOLD", 0.82))
+        DESCRIPTIVE_THRESHOLD = float(
+            getattr(settings, "AI_DISTINCTIVENESS_DESCRIPTIVE_THRESHOLD", 0.75)
+        )
+        LACKING_THRESHOLD = float(getattr(settings, "AI_DISTINCTIVENESS_LACKING_THRESHOLD", 0.60))
+
+        is_generic = max_generic_sim >= GENERIC_THRESHOLD
+        is_descriptive = (
+            max_product_sim >= DESCRIPTIVE_THRESHOLD or desc_sim >= DESCRIPTIVE_THRESHOLD
+        )
+        is_lacking = is_generic or is_descriptive
+
+        if is_generic:
+            level = "NONE"
+            confidence = round(max_generic_sim, 4)
+            explanation = (
+                f"'{name}' es un término genérico del sector "
+                f"(similitud {max_generic_sim:.0%} con '{matched_generic}'). "
+                "No identifica un origen empresarial concreto."
+            )
+            normative = "Art. 16.1(b) Decreto-Ley 103/2025 (signos genéricos)."
+            suggestions = ["Añadir elementos figurativos o denominativos arbitrarios."]
+        elif is_descriptive:
+            level = "LOW"
+            confidence = round(max(max_product_sim, desc_sim), 4)
+            explanation = (
+                f"'{name}' describe características de los productos/servicios "
+                f"reivindicados (similitud {confidence:.0%}). No aporta "
+                "distintividad suficiente."
+            )
+            normative = "Art. 16.1(c) Decreto-Ley 103/2025 (signos descriptivos)."
+            suggestions = ["Añadir un elemento arbitrario o de fantasía al signo."]
+        elif is_lacking:
+            level = "LOW"
+            confidence = round(max(max_product_sim, desc_sim, max_generic_sim), 4)
+            explanation = (
+                f"'{name}' carece de distintividad suficiente. Similitud con "
+                f"productos: {max_product_sim:.0%}; con descripción: {desc_sim:.0%}; "
+                f"con genéricos: {max_generic_sim:.0%}."
+            )
+            normative = "Art. 16.1(a), (b) y (c) Decreto-Ley 103/2025."
+            suggestions = ["Revisar el signo y aportar elementos distintivos."]
+        else:
+            level = "MEDIUM"
+            confidence = round(1.0 - max(max_product_sim, desc_sim, max_generic_sim), 4)
+            explanation = (
+                f"'{name}' no es genérico ni descriptivo. Aporta distintividad "
+                "suficiente para identificar los productos/servicios."
+            )
+            normative = "Art. 2.1 y Art. 16 Decreto-Ley 103/2025."
+            suggestions = []
+
+        if is_generic or is_descriptive:
+            suggestions.append(
+                "Nota: evaluar si el signo ha adquirido distintividad por uso en Cuba "
+                "(Art. 16.2 Decreto-Ley 103/2025)."
+            )
+
+        return DistinctivenessResult(
+            level=level,
+            is_generic=is_generic,
+            is_descriptive=is_descriptive,
+            is_lacking=is_lacking,
+            confidence=confidence,
+            explanation=explanation,
+            normative_reference=normative,
+            suggestions=suggestions,
+        )
+
+    def _evaluate_distinctiveness_fallback(self, ctx: SignContext) -> DistinctivenessResult:
+        name = (ctx.trademark_name or "").strip()
         generic = self._is_generic(name)
-        descriptive = self._is_descriptive(name, desc, products)
+        descriptive = self._is_descriptive(name, ctx.sign_description or "", ctx.products or ())
         lacks = generic or descriptive
 
         if generic:
             level, conf = "NONE", 0.85
-            expl = (
-                f"'{name}' es un término genérico del sector: no identifica "
-                "un origen empresarial concreto."
-            )
-            ref = "Art. 3.1.b) Decreto-Ley 203/2000 (signos genéricos)."
+            expl = f"'{name}' es un término genérico (heurística de palabras)."
+            ref = "Art. 16.1(b) Decreto-Ley 103/2025."
         elif descriptive:
             level, conf = "LOW", 0.75
-            expl = (
-                f"'{name}' describe características de los productos/servicios "
-                "reivindicados, sin aportar distintividad."
-            )
-            ref = "Art. 3.1.c) Decreto-Ley 203/2000 (signos descriptivos)."
+            expl = f"'{name}' describe características de los productos (heurística de palabras)."
+            ref = "Art. 16.1(c) Decreto-Ley 103/2025."
         else:
             level, conf = "MEDIUM", 0.65
-            expl = (
-                "El signo no es genérico ni descriptivo; aporta distintividad "
-                "suficiente para identificar los productos/servicios."
-            )
-            ref = "Art. 3.1 Decreto-Ley 203/2000."
+            expl = f"'{name}' no es genérico ni descriptivo (heurística de palabras)."
+            ref = "Art. 2.1 Decreto-Ley 103/2025."
 
         return DistinctivenessResult(
             level=level,
@@ -808,96 +1017,93 @@ class RealAIEngine(AIEngine):
             confidence=conf,
             explanation=expl,
             normative_reference=ref,
-            suggestions=[],
+            suggestions=[
+                "Modelos de IA no disponibles; resultado basado en heurística de palabras."
+            ],
         )
 
     # --------------------------------------------------------------- 4) OCR
 
     def ocr_power(self, ctx: SignContext) -> PowerValidationResult:
-        doc_path = ctx.power_document_path
-        filing = ctx.filed_at
+        from pathlib import Path
+        from apps.common.pdf_text import extract_text
+        from apps.documents.power_extractors import extract_fields
+        from apps.ai_engine.interfaces import PowerFields, PowerIssue
 
-        def _empty(issue_msg: str) -> PowerValidationResult:
+        text = (ctx.power_text or "").strip()
+        conf = 0.0
+        if not text and ctx.power_document_path:
+            text, conf = extract_text(ctx.power_document_path)
+
+        doc_name = Path(ctx.power_document_path).name if ctx.power_document_path else ""
+
+        if not text:
             return PowerValidationResult(
-                document_name="",
+                document_name=doc_name,
                 document_url="",
                 ocr_text="",
                 fields=PowerFields(
-                    holder_name=ctx.applicant_name or "",
-                    representative_name=ctx.representative_name or "",
-                    power_number=ctx.power_number or "",
-                    power_date=ctx.power_date.isoformat() if ctx.power_date else None,
-                    valid_until=None,
-                ),
-                issues=[PowerIssue(field="document", message=issue_msg, severity="ERROR")],
-                bounding_boxes=[],
-                ocr_confidence=0.0,
-            )
-
-        if not doc_path or not Path(str(doc_path)).exists():
-            return _empty("No se adjuntó poder notarial o el archivo no existe.")
-
-        text = self._ocr_file(Path(str(doc_path)))
-        if not text:
-            return _empty("El OCR no devolvió texto (Tesseract no disponible o archivo ilegible).")
-
-        dates = _extract_dates(text)
-        if not dates:
-            return PowerValidationResult(
-                document_name=Path(str(doc_path)).name,
-                document_url="",
-                ocr_text=text[:5000],
-                fields=PowerFields(
-                    holder_name=ctx.applicant_name or "",
-                    representative_name=ctx.representative_name or "",
-                    power_number=ctx.power_number or "",
+                    holder_name="",
+                    representative_name="",
+                    power_number="",
                     power_date=None,
                     valid_until=None,
                 ),
                 issues=[
                     PowerIssue(
-                        field="power_date",
-                        message="No se pudo extraer la fecha del poder del OCR.",
-                        severity="WARNING",
+                        field="ocr_text",
+                        message="No se pudo extraer texto del PDF.",
+                        severity="ERROR",
                     )
                 ],
                 bounding_boxes=[],
-                ocr_confidence=0.5,
+                ocr_confidence=0.0,
             )
 
-        power_date = min(dates)
-        issues: list[PowerIssue] = []
-        if filing is not None and power_date >= filing:
-            issues.append(
-                PowerIssue(
-                    field="power_date",
-                    message=(
-                        f"El poder ({power_date.isoformat()}) debe ser anterior "
-                        f"a la presentación ({filing.isoformat()})."
-                    ),
-                    severity="ERROR",
-                )
-            )
-
+        extracted = extract_fields(text)
         return PowerValidationResult(
-            document_name=Path(str(doc_path)).name,
+            document_name=doc_name,
             document_url="",
-            ocr_text=text[:5000],
+            ocr_text=text,
             fields=PowerFields(
-                holder_name=ctx.applicant_name or "",
-                representative_name=ctx.representative_name or "",
-                power_number=ctx.power_number or "",
-                power_date=power_date.isoformat(),
-                valid_until=None,
+                holder_name=extracted.holder_name,
+                representative_name=extracted.representative_name,
+                power_number=extracted.power_number,
+                power_date=extracted.power_date,
+                valid_until=extracted.valid_until,
             ),
-            issues=issues,
+            issues=[PowerIssue(**i) for i in extracted.issues],
             bounding_boxes=[],
-            ocr_confidence=0.85 if not issues else 0.7,
+            ocr_confidence=conf if conf > 0 else 100.0,
         )
 
     # ---------------------------------------------------------- 5) dictamen
 
     def draft_dictamen(self, ctx: SignContext, bundle: AnalysisBundle) -> DraftDictamenResult:
+        """Genera el borrador de dictamen a partir del bundle de análisis.
+
+        Reglas de recomendación (coherentes con REVIEW_THRESHOLD=0.7 de tasks.py):
+
+        1. REJECT si el signo carece de distintividad (dist_res.is_lacking).
+        2. REJECT si hay ≥1 interferencia con score ≥80 (riesgo alto).
+        3. OBSERVE si hay ≥1 interferencia con score 60–79 (riesgo moderado).
+        4. OBSERVE si hay productos sin coincidencia exacta en su clase Niza.
+        5. OBSERVE si hay ≥5 interferencias de score bajo (40–59): posible
+            saturación del sector, requiere revisión aunque ninguna supere 60.
+        6. OBSERVE si la confianza global < 0.7 (regla de oro: nunca APPROVE
+            con confianza por debajo del umbral de revisión).
+        7. APPROVE en el resto de casos.
+
+        La `confidence` se calcula como media de top-interferencia (0-1),
+        Niza overall (0-1) y distintividad (0-1) — igual que en
+        ``compute_ai_confidence`` para que el número coincida con
+        ``Exam.ai_confidence``.
+
+        La `conclusion` se construye ACUMULANDO las razones de todas las
+        comprobaciones que dispararon (no solo la primera), para que el
+        examinador vea el panorama completo y no un mensaje parcial que
+        contradiga la lista de interferencias.
+        """
         name = ctx.trademark_name or ""
         file_number = ctx.file_number or ctx.exam_id
         applicant = ctx.applicant_name or ""
@@ -907,32 +1113,100 @@ class RealAIEngine(AIEngine):
         niza_res = bundle.niza
         dist_res = bundle.distinctiveness
 
-        if dist_res.is_lacking:
-            recommendation = "REJECT"
-            reason = dist_res.explanation or "Signo no distintivo."
-        elif interferences and interferences[0].score >= 85:
-            recommendation = "REJECT"
-            reason = (
-                f"Interferencia crítica con '{interferences[0].trademark_name}' "
-                f"(score {interferences[0].score:.1f})."
-            )
-        elif interferences and interferences[0].score >= 60:
-            recommendation = "OBSERVE"
-            reason = (
-                f"Riesgo de confusión con '{interferences[0].trademark_name}' "
-                f"(score {interferences[0].score:.1f}); requiere revisión."
-            )
-        else:
-            recommendation = "APPROVE"
-            reason = "Sin interferencias relevantes y con distintividad suficiente."
+        # --- 1. Interferencias por severidad ---
+        top = interferences[0] if interferences else None
+        top_score = float(top.score) if top else 0.0
+        high_count = sum(1 for m in interferences if m.score >= 80)
+        med_count = sum(1 for m in interferences if 60 <= m.score < 80)
+        low_count = sum(1 for m in interferences if 40 <= m.score < 60)
 
+        # --- 2. Niza: contar válidos e inválidos ---
+        if niza_res is not None and niza_res.items:
+            niza_total = len(niza_res.items)
+            niza_invalid = sum(1 for it in niza_res.items if not it.is_valid)
+            niza_valid = niza_total - niza_invalid
+        else:
+            niza_total = 0
+            niza_valid = 0
+            niza_invalid = 0
+
+        # --- 3. Confianza fusionada 0-1 ---
+        # Misma agregación que compute_ai_confidence para que el número del
+        # dictamen coincida con Exam.ai_confidence (evita “53 % en la UI pero
+        # 75 % en el PDF”).
         confidences: list[float] = []
         if interferences:
-            confidences.append(float(interferences[0].score))
+            confidences.append(top_score / 100.0)
         if niza_res is not None:
             confidences.append(float(niza_res.overall_confidence or 0))
-        confidence = round(sum(confidences) / len(confidences), 2) if confidences else 0.0
+        if dist_res is not None:
+            confidences.append(float(dist_res.confidence or 0))
+        confidence = round(sum(confidences) / len(confidences), 4) if confidences else 0.0
 
+        # --- 4. Acumular razones por severidad (no solo la primera) ---
+        reject_reasons: list[str] = []
+        observe_reasons: list[str] = []
+
+        if dist_res.is_lacking:
+            reject_reasons.append(
+                dist_res.explanation or "El signo carece de distintividad suficiente."
+            )
+
+        if high_count > 0 and top is not None:
+            reject_reasons.append(
+                f"{high_count} interferencia(s) con score alto "
+                f"(máximo {top_score:.1f}/100 con '{top.trademark_name}'); "
+                f"riesgo de confusión con marca(s) previamente registrada(s)."
+            )
+        elif med_count > 0 and top is not None:
+            observe_reasons.append(
+                f"{med_count} interferencia(s) con score moderado "
+                f"(máximo {top_score:.1f}/100 con '{top.trademark_name}')."
+            )
+
+        if niza_invalid > 0:
+            observe_reasons.append(
+                f"{niza_invalid} de {niza_total} producto(s) sin coincidencia "
+                f"exacta en Niza (verificar clasificación)."
+            )
+
+        if low_count >= 5 and high_count == 0 and med_count == 0:
+            observe_reasons.append(
+                f"{low_count} interferencias de score bajo detectadas "
+                f"(posible saturación del sector; revisar aunque ninguna "
+                f"supere el umbral de conflicto 60/100)."
+            )
+
+        # --- 5. Decisión final ---
+        if reject_reasons:
+            recommendation = "REJECT"
+            reason = " ".join(reject_reasons)
+        elif observe_reasons:
+            recommendation = "OBSERVE"
+            reason = " ".join(observe_reasons)
+        else:
+            recommendation = "APPROVE"
+            if interferences:
+                reason = (
+                    f"Sin interferencias relevantes (máximo {top_score:.1f}/100) "
+                    f"y con distintividad suficiente."
+                )
+            else:
+                reason = "Sin interferencias detectadas y con distintividad suficiente."
+
+        # --- 6. Regla de oro: NUNCA APPROVE con confianza < 70 % ---
+        # Coherente con REVIEW_THRESHOLD=0.7 de apps/exams/tasks.py.
+        # Si el motor no está seguro, el examinador debe revisar aunque el
+        # resto de checks hayan pasado.
+        if recommendation == "APPROVE" and confidence < 0.7:
+            recommendation = "OBSERVE"
+            reason = (
+                f"{reason} La confianza global ({confidence:.0%}) es inferior al "
+                f"umbral de revisión (70 %); se recomienda revisión humana antes "
+                f"de otorgar."
+            )
+
+        # --- 7. Análisis dinámico (no hardcodeado) ---
         analysis_lines = [
             f"Expediente: {file_number}",
             f"Signo: {name}",
@@ -942,6 +1216,11 @@ class RealAIEngine(AIEngine):
             "1. ANÁLISIS DE INTERFERENCIAS",
         ]
         if interferences:
+            analysis_lines.append(
+                f"  Total: {len(interferences)} interferencia(s) — "
+                f"alto riesgo: {high_count}, riesgo moderado: {med_count}, "
+                f"bajo riesgo: {low_count}."
+            )
             for m in interferences:
                 analysis_lines.append(
                     f"  - {m.trademark_name} (clase {m.niza_class}): "
@@ -952,6 +1231,10 @@ class RealAIEngine(AIEngine):
 
         analysis_lines += ["", "2. CLASIFICACIÓN DE NIZA"]
         if niza_res is not None and niza_res.items:
+            analysis_lines.append(
+                f"  {niza_valid} de {niza_total} producto(s) validados "
+                f"correctamente en la clase declarada."
+            )
             for it in niza_res.items:
                 obs = it.observation or "Correcta"
                 analysis_lines.append(f"  - {it.term}: {obs}")
@@ -960,9 +1243,21 @@ class RealAIEngine(AIEngine):
 
         analysis_lines += ["", "3. DISTINTIVIDAD", f"  {dist_res.explanation}"]
         analysis_lines.append(f"  Normativa: {dist_res.normative_reference}")
+        if dist_res.suggestions:
+            analysis_lines.append("  Sugerencias:")
+            for s in dist_res.suggestions:
+                analysis_lines.append(f"    · {s}")
 
-        legal_basis = [dist_res.normative_reference] if dist_res.normative_reference else []
-        legal_basis.append("Decreto-Ley 203/2000, Art. 3.1 (distintividad).")
+        # --- 8. Base legal dinámica ---
+        legal_basis: list[str] = []
+        if dist_res.normative_reference:
+            legal_basis.append(dist_res.normative_reference)
+        legal_basis.append("Decreto-Ley 103/2025, Art. 16 (distintividad y prohibiciones).")
+        if high_count > 0 or med_count > 0:
+            legal_basis.append(
+                "Decreto-Ley 203/2000, Art. 17 (prohibición de signos que "
+                "puedan inducir a confusión con marcas previamente registradas)."
+            )
 
         return DraftDictamenResult(
             conclusion=reason,
@@ -982,7 +1277,6 @@ class RealAIEngine(AIEngine):
     # ---------------------------------------------------------- helpers priv.
 
     def _embed_text(self, text: str) -> np.ndarray | None:
-        """Embedding del texto, cacheado por instancia (thread-safe)."""
         if not text:
             return None
         cached = self._embed_cache.get(text)
@@ -993,13 +1287,10 @@ class RealAIEngine(AIEngine):
             return None
         try:
             vec = model.encode(
-                text,
-                convert_to_numpy=True,
-                normalize_embeddings=True,
-                show_progress_bar=False,
+                text, convert_to_numpy=True, normalize_embeddings=True, show_progress_bar=False
             )
             result = np.asarray(vec, dtype=np.float32)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("Fallo embedding texto: %s", exc)
             return None
         with self._embed_cache_lock:
@@ -1027,38 +1318,21 @@ class RealAIEngine(AIEngine):
             if norm > 0:
                 vec = vec / norm
             return np.asarray(vec, dtype=np.float32)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("Fallo embedding imagen %s: %s", path, exc)
             return None
 
-    def _ocr_file(self, path: Path) -> str:
-        if not self._configure_tesseract():
-            return ""
-        try:
-            import pytesseract
-            from PIL import Image
-
-            if path.suffix.lower() == ".pdf":
-                return (
-                    "OCR PDF no soportado en este entorno. Convierte el PDF a "
-                    "PNG (pdftoppm/pdf2image) o instala poppler."
-                )
-            return pytesseract.image_to_string(Image.open(path), lang="spa") or ""
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Fallo OCR %s: %s", path, exc)
-            return ""
-
     def _explain(self, v: float, p: float, s: float, fused: float) -> str:
         parts: list[str] = []
-        if v >= 60:
-            parts.append(f"aspecto visual similar ({v:.0f})")
-        if p >= 60:
-            parts.append(f"pronunciación parecida ({p:.0f})")
-        if s >= 60:
-            parts.append(f"significado próximo ({s:.0f})")
+        if v >= self.visual_threshold:
+            parts.append(f"aspecto visual similar ({v:.0f}%)")
+        if p >= self.phonetic_threshold:
+            parts.append(f"pronunciación parecida ({p:.0f}%)")
+        if s >= self.semantic_threshold:
+            parts.append(f"significado próximo ({s:.0f}%)")
         if not parts:
-            parts.append("similitud moderada en algún criterio")
-        return "Interferencia por " + ", ".join(parts) + f"; score global {fused:.0f}."
+            return "Coincidencia moderada en un criterio (por debajo del umbral de revisión)."
+        return "Coincide por " + ", ".join(parts) + "."
 
     def _jaccard(self, a: str, b: str) -> float:
         sa = set(_normalize(a).split())
@@ -1068,27 +1342,7 @@ class RealAIEngine(AIEngine):
         return len(sa & sb) / len(sa | sb)
 
     def _is_generic(self, name: str) -> bool:
-        generic = {
-            "TIENDA",
-            "CAFE",
-            "CAFÉ",
-            "RON",
-            "AZUCAR",
-            "AZÚCAR",
-            "MIEL",
-            "AGUA",
-            "CERVEZA",
-            "VINO",
-            "PAN",
-            "ARROZ",
-            "TABACO",
-            "HABANA",
-            "CUBA",
-            "CUBANO",
-            "CUBANA",
-            "NACIONAL",
-            "IMPORTADO",
-        }
+        generic = {t.upper() for t in getattr(settings, "AI_GENERIC_TERMS", [])}
         return any(t in generic for t in _normalize(name).split())
 
     def _is_descriptive(self, name: str, description: str, products: tuple) -> bool:

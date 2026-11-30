@@ -19,6 +19,14 @@ def save_interferences(exam: Exam, result: InterferenceResult) -> None:
 
     Idempotencia (regla pactada): DELETE + bulk_create en orden `-score`,
     con campo `orden` = 0..n para conservar el ranking del motor.
+
+    Se persisten también los scores individuales por enfoque
+    (`visual_score`, `phonetic_score`, `semantic_score`) para que el
+    frontend pueda ordenar cada pestaña (Fonéticas / Semánticas /
+    Visuales) por su propio criterio en lugar del `score` fusionado.
+    Si el motor no calculó un enfoque para un ítem (p. ej. ref sin
+    imagen -> `visual_score=None`), se persiste NULL y el frontend cae
+    al `score` global como fallback (`sortByFocus`).
     """
     Interference.objects.filter(exam=exam).delete()
     ordered: list[InterferenceItem] = sorted(
@@ -38,6 +46,13 @@ def save_interferences(exam: Exam, result: InterferenceResult) -> None:
                 source=item.source or InterferenceSource.NATIONAL,
                 registration_number=item.registration_number or "",
                 visual_similarity_url=item.visual_similarity_url or "",
+                # ── Scores individuales por enfoque (0-100, nullable) ──
+                # NULL = el motor no calculó ese enfoque para el ítem
+                # (ref sin imagen, texto no calculable, etc.) o la
+                # interferencia se persistió antes de esta migración.
+                visual_score=item.visual_score,
+                phonetic_score=item.phonetic_score,
+                semantic_score=item.semantic_score,
             )
             for indice, item in enumerate(ordered)
         ]

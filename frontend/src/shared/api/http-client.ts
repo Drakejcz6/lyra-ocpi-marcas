@@ -2,8 +2,23 @@
  * HttpApiClient: implementación real contra Django/DRF en /api/v1.
  * - Axios con interceptores: inyección de Bearer JWT y refresco automático en 401.
  * - Errores normalizados a ApiError con formato {code, message, details?}.
+ * - Normaliza escalas del backend (0.0-1.0 -> 0-100) en la salida, para que
+ *   todos los componentes consuman una sola convención sin conocer la
+ *   inconsistencia del backend (ver bloque "Normalización de escalas").
  *
  * Los tokens se mantienen en memoria (token-store), nunca en localStorage.
+ *
+ * Content-Type (fix 2026-11 del 415 en POST /documents):
+ *   NO se setea `application/json` a nivel de instancia. Axios lo infiere
+ *   del body:
+ *     - objeto/array  -> application/json
+ *     - FormData      -> multipart/form-data; boundary=...
+ *     - URLSearchParams -> application/x-www-form-urlencoded
+ *   Setear el header global hacía que `FormData` se enviara como JSON y DRF
+ *   devolviera 415 (Unsupported Media Type) en POST /documents. Como
+ *   defensa extra, el interceptor de request BORRA el `Content-Type` cuando
+ *   el body es FormData, para sobrevivir a futuros interceptores que lo
+ *   vuelvan a setear.
  */
 import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from 'axios';
 import { ApiError } from '@/shared/api/api-error';
@@ -47,17 +62,89 @@ interface BackendError {
   details?: unknown;
 }
 
+// =============================================================================
+// Normalización de escalas
+// =============================================================================
+//
+// El backend usa escalas mixtas:
+//   - Exam.ai_confidence, NizaValidation.overallConfidence,
+//     DistinctivenessResult.confidence, DraftDictamen.confidence,
+//     PowerValidation.ocrConfidence, NizaItem.confidence   -> 0.0-1.0
+//   - Interference.score                                   -> 0-100
+//
+// `ScoreBadge`, `ConfidenceBanner` y la lógica de umbrales del frontend
+// asumen 0-100. Sin normalizar, un aiConfidence=0.87 se mostraba como
+// "0.87%" con tono rojo, y el banner decía "Revisión humana obligatoria"
+// cuando la confianza real era del 87 %.
+//
+// Regla: cualquier valor ≤1 se interpreta como escala 0-1.0 y se convierte
+// a 0-100. Valores >1 se asumen ya en 0-100 y pasan sin cambios. La regla
+// es idempotente (normalizar dos veces da el mismo resultado) y defensiva
+// ante endpoints nuevos que olviden dividir por 100.
+
+const pct = (v: number | null | undefined): number | null => {
+  if (v === null || v === undefined) return null;
+  return v <= 1 ? Math.round(v * 100 * 100) / 100 : v;
+};
+
+const pctReq = (v: number): number => pct(v) ?? 0;
+
+const normalizeExam = <T extends { aiConfidence: number | null }>(exam: T): T => ({
+  ...exam,
+  aiConfidence: pct(exam.aiConfidence),
+});
+
+const normalizeNiza = (n: NizaValidation): NizaValidation => ({
+  ...n,
+  overallConfidence: pctReq(n.overallConfidence),
+  items: n.items.map((i) => ({ ...i, confidence: pctReq(i.confidence) })),
+});
+
+const normalizeDistinctiveness = (d: DistinctivenessResult): DistinctivenessResult => ({
+  ...d,
+  confidence: pctReq(d.confidence),
+});
+
+const normalizePower = (p: PowerValidation): PowerValidation => ({
+  ...p,
+  ocrConfidence: pctReq(p.ocrConfidence),
+});
+
+const normalizeDraft = (d: DraftDictamen): DraftDictamen => ({
+  ...d,
+  confidence: pctReq(d.confidence),
+});
+
+// =============================================================================
+// Cliente Axios
+// =============================================================================
+
+/** True solo en runtime con FormData (navegador/SSR que la soporte). */
+function isFormData(value: unknown): value is FormData {
+  return typeof FormData !== 'undefined' && value instanceof FormData;
+}
+
 function buildClient(): AxiosInstance {
   const instance = axios.create({
     baseURL: env.apiUrl,
     timeout: 30000,
-    headers: { 'Content-Type': 'application/json' },
+    // NO setear Content-Type aquí: axios lo infiere del body.
+    // Si lo forzáramos a 'application/json', las subidas con FormData
+    // se enviarían como JSON y DRF respondería 415 (Unsupported Media Type).
+    // Ver docstring del módulo y `powerDocumentUpload`.
   });
 
   instance.interceptors.request.use((config: InternalAxiosRequestConfig) => {
     const token = getAccessToken();
     if (token) {
       config.headers.set('Authorization', `Bearer ${token}`);
+    }
+    // Defensa: si el body es FormData, eliminar cualquier Content-Type
+    // que un interceptor previo o una config por-request haya puesto,
+    // para que axios añada `multipart/form-data; boundary=...` con el
+    // boundary correcto.
+    if (isFormData(config.data)) {
+      config.headers.delete('Content-Type');
     }
     return config;
   });
@@ -153,12 +240,14 @@ export function createHttpApiClient(): ApiClient {
 
     exams: {
       async list(params: ExamListParams = {}): Promise<Paginated<ExamSummary>> {
-        const { data } = await http.get<Paginated<ExamSummary>>(`/exams${toQuery(params as unknown as Record<string, unknown>)}`);
-        return data;
+        const { data } = await http.get<Paginated<ExamSummary>>(
+          `/exams${toQuery(params as unknown as Record<string, unknown>)}`,
+        );
+        return { ...data, results: data.results.map(normalizeExam) };
       },
       async detail(id: string): Promise<ExamDetail> {
         const { data } = await http.get<ExamDetail>(`/exams/${id}`);
-        return data;
+        return normalizeExam(data);
       },
       async startAnalysis(id: string): Promise<{ jobId: string }> {
         const { data } = await http.post<{ jobId: string }>(`/exams/${id}/analysis`);
@@ -169,28 +258,44 @@ export function createHttpApiClient(): ApiClient {
         return data;
       },
       async interferences(id: string): Promise<Interference[]> {
+        // Interference.score ya viene en 0-100 desde el backend
+        // (_cosine * 100.0), no se normaliza.
         const { data } = await http.get<Interference[]>(`/exams/${id}/interferences`);
         return data;
       },
       async nizaValidation(id: string): Promise<NizaValidation> {
         const { data } = await http.get<NizaValidation>(`/exams/${id}/niza-validation`);
-        return data;
+        return normalizeNiza(data);
       },
       async distinctiveness(id: string): Promise<DistinctivenessResult> {
         const { data } = await http.get<DistinctivenessResult>(`/exams/${id}/distinctiveness`);
-        return data;
+        return normalizeDistinctiveness(data);
       },
       async powerValidation(id: string): Promise<PowerValidation> {
+        // La ruta `documents/power` se resuelve ahora a ExamPowerValidationView
+        // gracias al reorden de includes en config/urls.py (specific-first).
         const { data } = await http.get<PowerValidation>(`/exams/${id}/documents/power`);
-        return data;
+        return normalizePower(data);
+      },
+      async powerDocumentUpload(id: string, file: File, note?: string): Promise<void> {
+        // multipart/form-data: NO seteamos Content-Type manualmente. El
+        // interceptor de request borra el header si por alguna razón viene
+        // seteado, y axios añade `multipart/form-data; boundary=...` con el
+        // boundary correcto. Forzarlo manualmente sin boundary rompe la
+        // petición con 415 (Unsupported Media Type).
+        const form = new FormData();
+        form.append('file', file);
+        form.append('doc_type', 'POWER');
+        if (note) form.append('note', note);
+        await http.post(`/exams/${id}/documents`, form);
       },
       async generateDraft(id: string): Promise<DraftDictamen> {
         const { data } = await http.post<DraftDictamen>(`/exams/${id}/draft`);
-        return data;
+        return normalizeDraft(data);
       },
       async updateDraft(id: string, payload: DraftUpdatePayload): Promise<DraftDictamen> {
         const { data } = await http.patch<DraftDictamen>(`/exams/${id}/draft`, payload);
-        return data;
+        return normalizeDraft(data);
       },
       async decision(
         id: string,
@@ -219,7 +324,6 @@ export function createHttpApiClient(): ApiClient {
     },
 
     // Endpoint agregado del panel (RNF03): UNA llamada a /dashboard/summary.
-    // La antigua agregación en cliente sobre /exams quedó eliminada.
     dashboard: createHttpDashboardApi(http),
 
     glossary: {
@@ -265,14 +369,18 @@ export function createHttpApiClient(): ApiClient {
         return data;
       },
       async auditLogs(params: AuditLogParams = {}): Promise<Paginated<AuditEvent>> {
-        const { data } = await http.get<Paginated<AuditEvent>>(`/admin/audit-logs${toQuery(params as unknown as Record<string, unknown>)}`);
+        const { data } = await http.get<Paginated<AuditEvent>>(
+          `/admin/audit-logs${toQuery(params as unknown as Record<string, unknown>)}`,
+        );
         return data;
       },
     },
 
     users: {
       async list(params: { page?: number; search?: string } = {}): Promise<Paginated<User>> {
-        const { data } = await http.get<Paginated<User>>(`/users${toQuery(params as Record<string, unknown>)}`);
+        const { data } = await http.get<Paginated<User>>(
+          `/users${toQuery(params as Record<string, unknown>)}`,
+        );
         return data;
       },
       async create(payload: CreateUserPayload): Promise<User> {

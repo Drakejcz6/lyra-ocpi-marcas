@@ -2,10 +2,74 @@
 
 Seguridad, JWT, DRF, Celery, cache, IA desacoplada y cifrado de PII se
 configuran aquí; cada entorno (dev/prod/test) solo sobrescribe lo necesario.
+
+Cambios de la revisión senior (hallazgos P0/P1/P2):
+
+  1. DATABASE_URL SIN credenciales por defecto (P0): la credencial real que
+     estaba como default quedó expuesta en el historial de git — ROTARLA en
+     PostgreSQL. Sin DATABASE_URL el sistema NO arranca (falla al importar
+     settings, no a mitad de un request): definirlo en backend/.env.
+  2. Catálogo de reglas DIVIDIDO (P1 jurídico): AI_GENERIC_TERMS (género,
+     Art. 16.1.b -> NONE genérico) y AI_GEOGRAPHIC_TERMS (procedencia y otras
+     características, Art. 16.1.c -> LOW descriptivo + nota Art. 16.2). Antes
+     se mezclaban y el filtro aplicaba la consecuencia del inciso b) a
+     términos del c) (HABANA/CUBA...), negando al examinador la vía del
+     Art. 16.2 que la norma prevé expresamente para el c). La cita legal del
+     comentario se actualizó: Decreto-Ley 103/2025 (la 203/2000 es la norma
+     que este proyecto da por sustituida).
+  3. Parámetros del LLM y de la fusión EN SETTINGS (P2): antes hardcoded en
+     apps/distinctiveness/llm.py (+0.05 de acuerdo, tope 0.80 de
+     discrepancia, 0.95 de la regla). Calibrables por entorno sin tocar
+     código; llm.py conserva los mismos valores como defaults.
+  4. BERT_MODEL_PATH y BATCH_ENABLED unificados a environ.Env (P3): un solo
+     punto de auditoría de configuración.
+  5. Conexiones BD persistentes + health check (CONN_MAX_AGE /
+     CONN_HEALTH_CHECKS): evita reabrir el TCP en cada tarea del worker
+     prefork y de gunicorn. Nunca cruza el fork: el fixup Django de Celery
+     y config/celery.py cierran las conexiones tras cada task y en
+     worker_process_init (los children jamás heredan sockets abiertos).
+  6. Guard de secretos obligatorios fuera de desarrollo (P0, revisión 3):
+     cuando el módulo de settings activo es de producción, SECRET_KEY no
+     puede ser el sentinel de desarrollo y la clave PII efectiva no puede
+     estar vacía: ImproperlyConfigured al importar settings, no a mitad de
+     un request. El gate es por DJANGO_SETTINGS_MODULE (nombre que empieza
+     por "prod"), NO por ``if not DEBUG``: durante el import de base.py
+     DEBUG siempre vale False (dev.py lo pisa DESPUÉS de importar), así que
+     un gate por DEBUG dispararía también en desarrollo.
+  7. AI_LLM_SOLO_CONF_CAP (P2, revisión 3): tope de calibración para la
+     confianza del camino LLM-solo (sin segunda opinión BETO). Los 1B
+     cuantizados son sobreconfiados: un 0.99 de un modelo bajo ataque ya
+     pasó por aquí sin ningún tope (el AI_FUSION_DISAGREE_CAP solo protege
+     la fusión CON BETO). apps/distinctiveness/llm.py lo aplica.
+  8. Cableado Celery del GGUF (revisión 4, fork-safety): el motor base se
+     calienta en el MASTER y los children lo heredan vía CoW (estrategia
+     existente), pero el GGUF del LLM SOLO se precarga EN CADA CHILD
+     (worker_process_init, tras reset_for_fork — el contexto de llama.cpp
+     es estado mutable y el master jamás debe cargarlo). Knob:
+     AI_WARMUP_LLM_CHILDREN. config/celery.py ejecuta el cableado.
+  9. Límites anti-cuelgue globales de Celery (revisión 4):
+     CELERY_TASK_SOFT_TIME_LIMIT (degradación graceful: el analizador
+     captura SoftTimeLimitExceeded y cae a la cadena previa) y
+     CELERY_TASK_TIME_LIMIT (SIGKILL del child). Dimensionados SOBRE el
+     presupuesto de batch para que solo muerdan en cuelgues reales (código
+     nativo de llama.cpp bloqueado, BD colgada), nunca en trabajo legítimo.
+  10. Recuperación del huérfano SIGKILL + routing opcional (revisión 6):
+     CORRECCIÓN de la revisión 4: con ACKS_LATE el hard limit NO re-encola —
+     el mensaje se ackea (task_acks_on_failure_or_timeout=True por defecto)
+     y el expediente queda huérfano en IN_ANALYSIS/QUEUED. El beat
+     revert_stale_analyses (cada 5 min) lo devuelve a PENDING; su corte
+     deriva de analysis_lock_ttl() (apps/exams/services.py), que también
+     unifica el TTL del lock entre start_analysis y run_analysis (H3).
+     Routing del análisis a cola dedicada OPT-IN
+     (CELERY_ANALYSIS_DEDICATED_QUEUE).
 """
 
 from datetime import timedelta
+import os
 from pathlib import Path
+
+from django.core.exceptions import ImproperlyConfigured
+from corsheaders.defaults import default_headers
 
 import environ
 from celery.schedules import crontab
@@ -21,6 +85,69 @@ SECRET_KEY = env("SECRET_KEY", default="insecure-dev-key-DO-NOT-USE-IN-PROD")
 DEBUG = False
 APP_VERSION = env("APP_VERSION", default="1.0.0")
 ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=["localhost", "127.0.0.1"])
+
+# ── LLM local para distintividad (llama-cpp-python) ─────────────────────
+# Ruta relativa => se resuelve contra BASE_DIR (backend/), inmune al CWD
+# del proceso (worker Celery, gunicorn, pytest). Ruta absoluta => se respeta.
+_LLM_MODEL_PATH_RAW = env.str(
+    "LLM_MODEL_PATH",
+    default="ml_models/Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+)
+_llm_path = Path(_LLM_MODEL_PATH_RAW)
+LLM_MODEL_PATH = _llm_path if _llm_path.is_absolute() else (BASE_DIR / _llm_path).resolve()
+
+# Parámetros del motor LLM (leídos por apps/distinctiveness/llm.py con
+# defaults idénticos si algún setting no existe).
+LLM_N_CTX = env.int("LLM_N_CTX", default=4096)
+LLM_N_GPU_LAYERS = env.int("LLM_N_GPU_LAYERS", default=0)
+LLM_N_THREADS = env.int("LLM_N_THREADS", default=0)  # 0 => llama.cpp decide
+LLM_TEMPERATURE = env.float("LLM_TEMPERATURE", default=0.1)
+LLM_MAX_TOKENS = env.int(
+    "LLM_MAX_TOKENS", default=512
+)  # antes 400: los JSON truncados degradaban silenciosamente
+LLM_SEED = env.int("LLM_SEED", default=42)
+LLM_VERBOSE = env.bool("LLM_VERBOSE", default=False)
+
+# Modo y umbrales de la distintividad con LLM (apps/distinctiveness/llm.py).
+AI_DISTINCTIVENESS_LLM_ENABLED = env.bool("AI_DISTINCTIVENESS_LLM_ENABLED", default=True)
+# "always"  -> reglas -> LLM primario (BETO segunda opinión);
+# "fallback"-> reglas -> BETO manda si conf >= BETO_CONF_MIN, LLM refina;
+# "off"     -> EXACTAMENTE el comportamiento previo al LLM (rollback puro:
+#              sin reglas, sin decoración — escape hatch de incidentes).
+AI_DISTINCTIVENESS_LLM_MODE = env.str("AI_DISTINCTIVENESS_LLM_MODE", default="always")
+AI_DISTINCTIVENESS_LLM_BETO_CONF_MIN = env.float(
+    "AI_DISTINCTIVENESS_LLM_BETO_CONF_MIN", default=0.55
+)
+# Filtro de reglas apagable SIN apagar el LLM (p. ej. falsos positivos del
+# catálogo mientras se depura): False => el signo pasa directo al LLM.
+AI_RULE_FILTER_ENABLED = env.bool("AI_RULE_FILTER_ENABLED", default=True)
+
+# Precarga del GGUF en CADA child del pool prefork (revisión 4). True: el
+# child carga el GGUF en worker_process_init (primer job sin cold start). El
+# coste PRIVADO por child es el contexto/KV-cache de llama.cpp — los pesos
+# viajan mmap file-backed COMPARTIDOS entre children (no se duplican).
+# False: carga perezosa en la primera tarea de cada child (RAM diferida,
+# cold start de ~1-3 s por child). El MASTER NUNCA carga el GGUF
+# (fork-safety: contexto mutable de llama.cpp) — lo ejecuta config/celery.py.
+# La concurrencia del pool (CLI -c) NO es un setting de aquí, pero acota la
+# RAM total: cada child extra multiplica el contexto privado; para el 1B en
+# CPU, -c 2..4 con LLM_N_THREADS tal que threads*concurrency <= núcleos físicos.
+AI_WARMUP_LLM_CHILDREN = env.bool("AI_WARMUP_LLM_CHILDREN", default=True)
+
+# Confianzas del filtro determinístico y parámetros de la fusión LLM+BETO
+# (antes hardcoded en llm.py — revisión P2: calibrables sin redeploy).
+AI_RULE_GENERIC_CONFIDENCE = env.float("AI_RULE_GENERIC_CONFIDENCE", default=0.95)
+AI_GEOGRAPHIC_RULE_CONFIDENCE = env.float("AI_GEOGRAPHIC_RULE_CONFIDENCE", default=0.85)
+AI_FUSION_AGREE_BONUS = env.float("AI_FUSION_AGREE_BONUS", default=0.05)
+AI_FUSION_DISAGREE_CAP = env.float("AI_FUSION_DISAGREE_CAP", default=0.80)
+# Tope de calibración del camino LLM-SOLO (sin BETO que discrepe): los 1B
+# cuantizados emiten 0.99 con facilidad (se midió 0.99 bajo ataque de
+# inyección en el smoke real). Sin este tope esa confianza llegaría a
+# persistencia y al dictamen sin ningún filtro humano explícito. El valor NO
+# cambia el nivel (eso es la matriz de consistencia), solo aplasta la
+# confianza declarada. 0.90 = "el LLM solo nunca está más seguro que eso";
+# la fusión con BETO tiene su propio régimen (bonus/cap).
+AI_LLM_SOLO_CONF_CAP = env.float("AI_LLM_SOLO_CONF_CAP", default=0.90)
 
 DJANGO_APPS = [
     "django.contrib.admin",
@@ -97,7 +224,25 @@ TEMPLATES = [
 
 WSGI_APPLICATION = "config.wsgi.application"
 
-DATABASES = {"default": env.db("DATABASE_URL", default="postgres://ocpi:ocpi@localhost:5432/ocpi")}
+# Credenciales FUERA del código (hallazgo P0): el valor histórico quedó
+# expuesto en el historial de git — ROTAR la contraseña en PostgreSQL. Sin
+# DATABASE_URL el sistema NO arranca (ImproperlyConfigured al importar
+# settings): definirlo en backend/.env, nunca en el código.
+DATABASE_URL = env.str("DATABASE_URL", default="")
+if not DATABASE_URL:
+    raise ImproperlyConfigured(
+        "DATABASE_URL es obligatorio (defínelo en backend/.env). El código ya no "
+        "contiene credenciales por defecto: además, ROTA la contraseña que "
+        "quedó en el historial del repositorio antes de desplegar."
+    )
+DATABASES = {"default": env.db("DATABASE_URL")}
+# Conexiones persistentes + health check (revisión 2): evita reabrir el TCP
+# en cada tarea. No cruza el fork: config/celery.py cierra las conexiones
+# del master tras su warmup y en cada child al arrancar, y el fixup Django
+# de Celery cierra tras cada task. DB_CONN_MAX_AGE=0 vuelve al comportamiento
+# por request (p. ej. para depurar conexiones).
+DATABASES["default"]["CONN_MAX_AGE"] = env.int("DB_CONN_MAX_AGE", default=60)
+DATABASES["default"]["CONN_HEALTH_CHECKS"] = True
 if DATABASES["default"].get("ENGINE") == "django.db.backends.sqlite3":
     # Carril SQLite (contract testing local con workers concurrentes): WAL +
     # busy timeout eliminan el artefacto `database is locked`
@@ -297,6 +442,13 @@ CORS_ALLOWED_ORIGINS = env.list(
 # este valor a True Y quita CORS_ALLOW_ALL_ORIGINS=True de dev.py.
 CORS_ALLOW_CREDENTIALS = False
 
+CORS_ALLOW_HEADERS = (
+    *default_headers,
+    "idempotency-key",
+)
+
+CORS_EXPOSE_HEADERS = ["X-Idempotent-Replay"]
+
 # -------------------------------------------------------------------- cache --
 REDIS_URL = env("REDIS_URL", default="")
 if REDIS_URL:
@@ -322,6 +474,53 @@ CELERY_TASK_ALWAYS_EAGER = env.bool("CELERY_TASK_ALWAYS_EAGER", default=False)
 CELERY_TASK_EAGER_PROPAGATES = True
 CELERY_TASK_ACKS_LATE = True
 CELERY_WORKER_PREFETCH_MULTIPLIER = 1
+
+# Routing OPT-IN del análisis a cola dedicada (revisión 6): con el motor
+# caliente cada child ronda los ~1.5 GB (BETO + GGUF + catálogos), así que
+# conviene aislar el análisis del resto de colas para dimensionar concurrencia
+# y memoria por separado (worker dedicado: `celery -A config worker -Q analysis
+# --concurrency=2 --max-tasks-per-child=20`). OPT-IN a propósito: activar esto
+# SIN un worker que consuma "analysis" deja los análisis encolados sin
+# consumir — se activa el mismo día que se añade el worker dedicado, o se usa
+# un único worker con `-Q celery,analysis`.
+if env.bool("CELERY_ANALYSIS_DEDICATED_QUEUE", default=False):
+    CELERY_TASK_ROUTES = {
+        "apps.exams.tasks.run_analysis": {"queue": "analysis"},
+    }
+
+# Protección anti-cuelgue GLOBAL (revisión 4): el default se dimensiona desde
+# el presupuesto de negocio de batch (BATCH_TASK_TIMEOUT_SECONDS, definido
+# arriba) para que un trabajo legítimo jamás lo toque — solo disparan ante
+# cuelgues reales (código nativo de llama.cpp bloqueado, BD colgada, bucle
+# infinito). Doble valla:
+#   - SOFT (graceful): lanza SoftTimeLimitExceeded EN la tarea; el analizador
+#     de distintividad lo captura (try/except de evaluate()) y degrada a la
+#     cadena previa (BETO/semántico) en vez de tumbar el expediente. Nota
+#     honesta: si el proceso está atrapado en código NATIVO (inferencia de
+#     llama.cpp), la señal no interrumpe hasta volver a Python — de eso
+#     responde el límite duro.
+#   - HARD (time_limit): SIGKILL del child; billiard lo sustituye. CORRECCIÓN
+#     rev 6 (esto era falso): el mensaje NO se re-encola — con
+#     task_acks_on_failure_or_timeout=True (default) se ackea al perder el
+#     child, y reject_on_worker_lost=False (default) no lo devuelve al
+#     broker. El expediente que queda huérfano (IN_ANALYSIS/QUEUED con su
+#     job en RUNNING eterno) lo recupera el beat "revert-stale-analyses"
+#     (task apps.exams.tasks.revert_stale_analyses, cada 5 min): devuelve a
+#     PENDING lo que lleve muerto más de lock TTL + 60 s, corte SIEMPRE por
+#     encima de este hard limit por construcción (ver analysis_lock_ttl en
+#     apps/exams/services.py).
+#   NOTA Redis: el visibility_timeout default del broker (3600 s) supera el
+#   hard limit (1020 s) -> margen suficiente. Si CELERY_TASK_TIME_LIMIT
+#   llegara a subir de ~3000 s, fijar también
+#   CELERY_BROKER_TRANSPORT_OPTIONS = {"visibility_timeout": <hard + 600>}
+#   para que Redis no re-entregue la tarea con la primera instancia viva.
+# Cada task puede ENDURECER estos valores en su decorador
+# (soft_time_limit/time_limit); jamás relajarlos sin revisar el presupuesto
+# de batch. Overrides por .env para entornos con hardware limitado.
+CELERY_TASK_SOFT_TIME_LIMIT = env.int(
+    "CELERY_TASK_SOFT_TIME_LIMIT", default=BATCH_TASK_TIMEOUT_SECONDS + 300
+)
+CELERY_TASK_TIME_LIMIT = env.int("CELERY_TASK_TIME_LIMIT", default=BATCH_TASK_TIMEOUT_SECONDS + 420)
 CELERY_BEAT_SCHEDULE = {
     # Regla de negocio 3: re-entrenamiento automático cada 100 feedback nuevos.
     "check-pending-feedback": {
@@ -338,6 +537,16 @@ CELERY_BEAT_SCHEDULE = {
         "task": "apps.batch.tasks.purge_batch_results",
         "schedule": crontab(day_of_week="sunday", hour=3, minute=45),
     },
+    # (rev 6) Sweeper del gap SIGKILL: el hard limit ackea el mensaje sin
+    # re-encolar (corrección del bloque de límites de arriba) y ni el finally
+    # de run_analysis ni su _revert_exam_on_failure llegan a correr. Este
+    # beat devuelve a PENDING los exámenes en IN_ANALYSIS/QUEUED con
+    # updated_at de edad > lock TTL + 60 s: corte SIEMPRE > hard limit por
+    # construcción (analysis_lock_ttl en apps/exams/services.py).
+    "revert-stale-analyses": {
+        "task": "apps.exams.tasks.revert_stale_analyses",
+        "schedule": 300.0,  # cada 5 min
+    },
 }
 
 # --------------------------------------------------------- IA desacoplada ----
@@ -346,7 +555,7 @@ ML_MODEL_PATH = Path(env("ML_MODEL_PATH", default=str(BASE_DIR / "ml_models")))
 ML_MODEL_VERSION = env("ML_MODEL_VERSION", default="v1.4.2")
 
 # Tesseract (solo Windows o si está fuera del PATH)
-TESSERACT_CMD = env("TESSERACT_CMD", default="")
+TESSERACT_CMD = env.str("TESSERACT_CMD", default="")
 AI_WARMUP_TESSERACT = env.bool("AI_WARMUP_TESSERACT", default=True)
 
 # Clase que implementa apps.ai_engine.interfaces.AIEngine.
@@ -369,6 +578,23 @@ AI_STUB_LATENCY = env.float("AI_STUB_LATENCY", default=0.15)
 AI_FEEDBACK_NEGATIVE_WEIGHT = env.float("AI_FEEDBACK_NEGATIVE_WEIGHT", default=3.0)
 AI_FEEDBACK_POSITIVE_WEIGHT = env.float("AI_FEEDBACK_POSITIVE_WEIGHT", default=1.0)
 
+# Umbrales por enfoque de interferencias (independientes del score fusionado).
+# Un referente se incluye en los resultados si CUALQUIER enfoque supera su
+# umbral, aunque el fused quede por debajo de AI_INTERFERENCE_THRESHOLD.
+# Esto permite que una coincidencia fonética fuerte no se pierda por no
+# tener también coincidencia visual, y viceversa. Configurables por sector
+# si la práctica de examen lo requiere (p. ej. bajar PHONETIC en farma).
+AI_VISUAL_THRESHOLD = env.float("AI_VISUAL_THRESHOLD", default=60.0)
+AI_PHONETIC_THRESHOLD = env.float("AI_PHONETIC_THRESHOLD", default=60.0)
+AI_SEMANTIC_THRESHOLD = env.float("AI_SEMANTIC_THRESHOLD", default=60.0)
+
+# Ruta al modelo de IA (por defecto en la raíz del proyecto).
+# Unificada a environ.Env (antes os.getenv): un solo punto de auditoría de
+# configuración; BERT_MODEL_PATH queda overridable por .env como el resto.
+BERT_MODEL_PATH = env.str(
+    "BERT_MODEL_PATH", default=str(BASE_DIR / "ai_models" / "bert-base-spanish-wwm-uncased")
+)
+
 # ------------------------------------------------- cifrado de PII (AES-256) --
 # Clave urlsafe de 32 bytes para AESGCM (ver apps/common/crypto.py).
 PII_ENCRYPTION_KEY = env("PII_ENCRYPTION_KEY", default="")
@@ -379,6 +605,41 @@ PII_ENCRYPTION_KEY = env("PII_ENCRYPTION_KEY", default="")
 PII_ENCRYPTION_KEY_CURRENT = env.str("PII_ENCRYPTION_KEY_CURRENT", default="")
 PII_ENCRYPTION_KEY_PREVIOUS = env.str("PII_ENCRYPTION_KEY_PREVIOUS", default="")
 PII_KEY_VERSION_CURRENT = env.int("PII_KEY_VERSION_CURRENT", default=1)
+
+# --- Seguridad: secretos obligatorios fuera de desarrollo (P0, revisión 3) ---
+# El gate es por MÓDULO DE SETTINGS, no por ``if not DEBUG``: al importar
+# base.py, DEBUG aún vale False (dev.py lo pisa DESPUÉS de ``from .base
+# import *``), así que un gate por DEBUG bloquearía también el arranque en
+# desarrollo. Django conoce el módulo activo ANTES de importarlo, y
+# ``DJANGO_SETTINGS_MODULE`` ya está en os.environ en ese punto. El nombre
+# se compara por prefijo del último componente: cubre prod, prod_local y
+# production sin registrar una lista de módulos. Equivalencias:
+#   dev.py / test.py  -> gate inactivo (el sentinel de dev sigue siendo válido)
+#   prod.py           -> gate activo: faltan secretos => ImproperlyConfigured
+# Doble cinturón: prod_guard_snippet.py (al final de prod.py) mantiene sus
+# propios checks de endurecimiento; este guard garantiza la política AUNQUE
+# alguien cargue settings de producción por una vía no prevista.
+_SETTINGS_MODULE_NAME = os.environ.get("DJANGO_SETTINGS_MODULE", "").rpartition(".")[-1]
+if _SETTINGS_MODULE_NAME.startswith("prod"):
+    if not SECRET_KEY or SECRET_KEY == "insecure-dev-key-DO-NOT-USE-IN-PROD":
+        raise ImproperlyConfigured(
+            "SECRET_KEY obligatoria en producción (settings: "
+            f"{os.environ.get('DJANGO_SETTINGS_MODULE')}). Genere una con: "
+            'python -c "import secrets; print(secrets.token_urlsafe(64))" '
+            "y defínala como SECRET_KEY en backend/.env — firma los JWT "
+            "(SIMPLE_JWT['SIGNING_KEY']), así que NUNCA use el sentinel de "
+            "desarrollo fuera de dev."
+        )
+    # Clave PII EFECTIVA: crypto usa CURRENT si existe y si no la histórica
+    # (ver apps/common/crypto.py y el keyring multi-versión de arriba).
+    if not (PII_ENCRYPTION_KEY_CURRENT or PII_ENCRYPTION_KEY):
+        raise ImproperlyConfigured(
+            "Clave PII obligatoria en producción: defina "
+            "PII_ENCRYPTION_KEY_CURRENT (o la histórica PII_ENCRYPTION_KEY) en "
+            "backend/.env. Genere una con: "
+            'python -c "import secrets; print(secrets.token_urlsafe(32))" '
+            "(urlsafe de 32 bytes para AESGCM, apps/common/crypto.py)."
+        )
 
 # ------------------------------------------------------------- seguridad -----
 # Token compartido para GET /api/v1/health/full desde la red interna (hallazgo
@@ -418,3 +679,48 @@ ADMIN_ALERT_EMAIL = env("ADMIN_ALERT_EMAIL", default="admin@ocpi.cu")
 # Para Slack/Teams el cuerpo puede requerir el adaptador {"text": ...} — ver
 # apps/admin_ops/services._send_aborted_webhook y DEPLOYMENT §5.2.
 ADMIN_ALERT_WEBHOOK = env("ADMIN_ALERT_WEBHOOK", default="")
+
+
+# Catálogo de reglas DIVIDIDO por categoría legal (hallazgo jurídico P1):
+# las dos categorías NO son equivalentes y el filtro determinístico aplica la
+# consecuencia de SU inciso del Art. 16.1 del Decreto-Ley 103/2025 (ver
+# apps/distinctiveness/legal_corpus.py — la cita al Decreto-Ley 203/2000 que
+# había aquí era la norma sustituida).
+
+# Términos que indican el GÉNERO del producto/servicio o son habituales /
+# designación técnica (Art. 16.1, inciso b): acierto fuerte => NONE genérico.
+# El Art. 16.2 (aptitud adquirida por uso) NO alcanza a este inciso.
+AI_GENERIC_TERMS = [
+    "TIENDA",
+    "CAFE",
+    "CAFÉ",
+    "RON",
+    "AZUCAR",
+    "AZÚCAR",
+    "MIEL",
+    "AGUA",
+    "CERVEZA",
+    "VINO",
+    "PAN",
+    "ARROZ",
+    "TABACO",
+]
+
+# Términos que indican PROCEDENCIA GEOGRÁFICA u otra característica
+# (Art. 16.1, inciso c): acierto fuerte => LOW descriptivo + nota de aptitud
+# adquirida por uso (Art. 16.2 aplica EXPRESAMENTE a este inciso). Confianza
+# menor que el genérico (AI_GEOGRAPHIC_RULE_CONFIDENCE): la descriptividad de
+# una procedencia depende del producto solicitado ("HABANA" para ron
+# habanero es descriptivo; para software, arbitrario).
+AI_GEOGRAPHIC_TERMS = [
+    "HABANA",
+    "CUBA",
+    "CUBANO",
+    "CUBANA",
+    "NACIONAL",
+    "IMPORTADO",
+]
+
+# La validación legal definitiva sigue siendo del examinador; esto es solo un
+# primer filtro auditable y configurable sin redeploy.
+BATCH_ENABLED = env.bool("BATCH_ENABLED", default=False)

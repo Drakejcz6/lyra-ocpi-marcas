@@ -21,7 +21,8 @@ class ExamDistinctivenessView(APIView):
     permission_classes = [IsAuthenticated, IsExaminerOrSupervisor]
 
     def get(self, request: Request, exam_id: Any) -> Response:
-        exam = get_exam_or_404(exam_id)
+        exam = get_exam_or_404(exam_id, user=request.user)
+        self.check_object_permissions(request, exam)
         instance = get_for_exam(exam)
         if instance is None:
             raise ApiError(

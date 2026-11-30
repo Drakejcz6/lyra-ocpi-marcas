@@ -22,6 +22,40 @@ if TYPE_CHECKING:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Nota de validez por clase (Cuba: Decreto-Ley 203/2000)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def niza_class_validity_note(niza_class: int) -> str:
+    """Nota explicativa cuando el término es VÁLIDO en una clase >45.
+
+    Cuba, bajo el Decreto-Ley 203/2000, mantiene clases adicionales (46+)
+    para expedientes históricos registrados antes de la adopción plena del
+    Arreglo de Niza. Los términos en esas clases son VÁLIDOS y no deben
+    marcarse como error. Para 1-45 devuelve "" (no contamina la UI).
+
+    Función PÚBLICA: la importa `apps.ai_engine.real` (motor real) para
+    enriquecer la `observation` de los `NizaItemResult` válidos en clase >45.
+    Por eso NO lleva guión bajo (una función que se importa entre apps no
+    debe ser privada).
+
+    Uso:
+        >>> niza_class_validity_note(30)
+        ''
+        >>> niza_class_validity_note(46)
+        'Término oficial en clase 46. Cuba (Decreto-Ley 203/2000) mantiene...'
+    """
+    if niza_class > 45:
+        return (
+            f"Término oficial en clase {niza_class}. Cuba (Decreto-Ley 203/2000) "
+            f"mantiene clases adicionales a la Clasificación de Niza (1–45) para "
+            f"expedientes históricos; la clase {niza_class} es válida y no "
+            f"requiere corrección."
+        )
+    return ""
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Persistencia de un resultado de IA (contrato existente)
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -125,7 +159,11 @@ def _validate_single_term(
     declared_class: int,
     catalog: dict[str, list[int]],
 ) -> dict:
-    """Evalúa un término normalizado contra el catálogo. Sin queries."""
+    """Evalúa un término normalizado contra el catálogo. Sin queries.
+
+    Si el término es VÁLIDO en una clase >45 (Cuba), la observación incluye
+    la nota explicativa del Decreto-Ley 203/2000 (``niza_class_validity_note``).
+    """
     classes = catalog.get(normalized)
 
     if classes:
@@ -135,7 +173,7 @@ def _validate_single_term(
                 "match_type": NizaValidationItem.MatchType.EXACT,
                 "confidence": 1.0,
                 "is_valid": True,
-                "observation": "",
+                "observation": niza_class_validity_note(declared_class),
             }
         suggested = min(classes)
         others = ", ".join(str(c) for c in sorted(classes))
@@ -166,7 +204,7 @@ def validate_exam_against_catalog(
 
     Devuelve una lista de dicts con la forma de `NizaValidationItem` (sin
     `validation`, que se asigna al persistir). El `term` es el subtermo
-    individual (ya dividido por ';'), no la descripción completa.
+    individual (ya dividido por ';' y ','), no la descripción completa.
 
     Importante: el caller debe hacer `prefetch_related("products")` para
     evitar N+1.

@@ -25,5 +25,6 @@ class ExamInterferenceListView(ListAPIView):
     queryset = Interference.objects.none()
 
     def get_queryset(self):  # type: ignore[no-untyped-def]
-        exam = get_exam_or_404(self.kwargs["exam_id"])
+        exam = get_exam_or_404(self.kwargs["exam_id"], user=self.request.user)
+        self.check_object_permissions(self.request, exam)
         return for_exam(exam)

@@ -16,6 +16,18 @@ class JobStatusSerializer(serializers.Serializer):
     stage = serializers.CharField(required=False, allow_null=True, allow_blank=True)
     result = serializers.JSONField(required=False, allow_null=True)
     error = serializers.CharField(required=False, allow_null=True, allow_blank=True)
+    # N41: el frontend usa `updatedAt` en el race guard del detalle del
+    # examen (exam-detail-page.tsx) para descartar jobs viejos recuperados
+    # de sessionStorage. Sin este campo, `jobUpdatedAt` era siempre
+    # `undefined` y el race guard nunca disparaba. `source="updatedAt"`
+    # porque el dict del job guarda la clave en camelCase (ver jobs.py).
+    # djangorestframework-camel-case cameliza `updated_at` -> `updatedAt`
+    # en la respuesta, que es lo que el contrato declara.
+    updated_at = serializers.DateTimeField(
+        source="updatedAt",
+        required=False,
+        allow_null=True,
+    )
 
 
 class OkSerializer(serializers.Serializer):

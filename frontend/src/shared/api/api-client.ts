@@ -69,6 +69,7 @@ export interface ApiClient {
     nizaValidation(id: string): Promise<NizaValidation>;
     distinctiveness(id: string): Promise<DistinctivenessResult>;
     powerValidation(id: string): Promise<PowerValidation>;
+    powerDocumentUpload(id: string, file: File, note?: string): Promise<void>;
     generateDraft(id: string): Promise<DraftDictamen>;
     updateDraft(id: string, payload: DraftUpdatePayload): Promise<DraftDictamen>;
     /** Human-in-the-loop: aceptar / corregir / rechazar la recomendación. */

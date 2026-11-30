@@ -14,14 +14,27 @@ pytestmark = pytest.mark.django_db
 DRAFT_URL = "/api/v1/exams/{exam_id}/draft"
 PDF_URL = "/api/v1/exams/{exam_id}/draft/pdf"
 
+# WeasyPrint puede fallar de dos formas distintas al importarse:
+#   1. ImportError  -> el paquete no está instalado.
+#   2. OSError      -> el paquete está instalado pero sus DLLs nativas
+#                      (pango/gobject/gtk3) no son cargables. En Windows es
+#                      típico cuando Tesseract-OCR pone su propia copia de
+#                      libgobject-2.0-0.dll en PATH antes que un GTK3 válido
+#                      (error 0x7e = "no se encuentra el módulo especificado").
+# En ambos casos los tests que requieren PDF se saltan; el resto de la suite
+# de dictamen se ejecuta con normalidad.
 WEASYPRINT_DISPONIBLE = True
 try:  # pragma: no cover - depende del servidor
     import weasyprint  # noqa: F401
-except ImportError:  # pragma: no cover
+except (ImportError, OSError):  # pragma: no cover
     WEASYPRINT_DISPONIBLE = False
 
 skip_pdf = pytest.mark.skipif(
-    not WEASYPRINT_DISPONIBLE, reason="weasyprint no está instalado en este servidor"
+    not WEASYPRINT_DISPONIBLE,
+    reason=(
+        "weasyprint no está instalado o sus DLLs nativas (pango/gobject) "
+        "no son cargables en este servidor"
+    ),
 )
 
 

@@ -41,10 +41,16 @@ dev = [
 package = false
 
 # ------------------------------------------------------------------ pytest --
+# Configuración ÚNICA y canónica de pytest.
+# (El antiguo pytest.ini fue eliminado: tenía DJANGO_SETTINGS_MODULE=dev,
+# testpaths=tests y no declaraba markers, lo que producía un WARNING de
+# "ignoring pytest config in pyproject.toml" y ejecutaba los tests con
+# settings de desarrollo en lugar de los de test.)
 [tool.pytest.ini_options]
 DJANGO_SETTINGS_MODULE = "config.settings.test"
-python_files = ["test_*.py"]
-testpaths = ["apps"]
+python_files = ["tests.py", "test_*.py", "*_tests.py"]
+testpaths = ["apps", "tests"]
+pythonpath = ["."]
 addopts = "-ra --strict-markers"
 markers = [
     "business_rule: pruebas de reglas de negocio del examen sustantivo",

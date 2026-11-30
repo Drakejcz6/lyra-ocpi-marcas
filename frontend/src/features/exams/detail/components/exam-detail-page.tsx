@@ -8,8 +8,10 @@
  *   (useActiveJobId) para que recargar la página no pierda el polling.
  * - Si el examen está IN_ANALYSIS pero no hay jobId local, se muestra tarjeta
  *   indeterminada (no "0 %" engañoso).
- * - Stall detection: si `progress` no cambia en 10 s, se muestra spinner
- *   indeterminado ("progreso no disponible temporalmente").
+ * - Stall detection: si `progress` no cambia en STALL_TIMEOUT_MS (45 s),
+ *   se muestra el `stage` real + tiempo transcurrido en ese stage, en lugar
+ *   de un mensaje genérico de "silencioso". El umbral cubre el cold start
+ *   del motor (15-40 s en Windows) y el batch encoding de Niza.
  * - Race guard: en DONE solo se hace toast + invalidaciones si el job es
  *   posterior al último `lastAnalysisAt` del examen (evita toast de un job
  *   viejo recuperado de sessionStorage).
@@ -47,7 +49,25 @@ import { DocumentsTab } from '@/features/exams/detail/components/tabs/documents-
 import { DictamenTab } from '@/features/exams/detail/components/tabs/dictamen-tab';
 import { AuditTab } from '@/features/exams/detail/components/tabs/audit-tab';
 
-const STALL_TIMEOUT_MS = 10_000;
+/**
+ * Umbral de stall detection: 45 s. Cubre:
+ *  - Cold start del motor (15-40 s en Windows: import torch + sentence-transformers
+ *    + carga de pesos). La primera vez que arranca el worker, el primer análisis
+ *    lo paga aquí.
+ *  - Batch encoding de Niza (2-4 min si el glosario no está precomputado; 0 s si
+ *    está precomputado, que es el caso normal en producción).
+ *  - Latencias puntuales de la BD o del scoring de interferencias.
+ * Un stall real (worker muerto, job huérfano) se detecta igual a los 45 s.
+ */
+const STALL_TIMEOUT_MS = 45_000;
+
+/** Formatea segundos a "Xs" o "Xm Ys" para mostrar el tiempo transcurrido. */
+function formatElapsed(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`;
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return s === 0 ? `${m}m` : `${m}m ${s}s`;
+}
 
 export function ExamDetailPage({ examId }: { examId: string }) {
   const queryClient = useQueryClient();
@@ -60,12 +80,17 @@ export function ExamDetailPage({ examId }: { examId: string }) {
   const jobResult = jobQuery.data?.result;
   const jobError = jobQuery.data?.error;
   const jobProgress = jobQuery.data?.progress ?? 0;
-  const jobUpdatedAt = (jobQuery.data as unknown as { updatedAt?: string })?.updatedAt;
+  const jobStage = jobQuery.data?.stage ?? 'Preparando análisis';
+  const jobUpdatedAt = jobQuery.data?.updatedAt;
   const isJobActive = jobStatus === 'QUEUED' || jobStatus === 'RUNNING';
 
-  // --- Stall detection: ¿lleva >10 s sin cambiar el progress? ---
+  // --- Stall detection: ¿lleva >STALL_TIMEOUT_MS sin cambiar el progress? ---
+  // Guardamos el momento del último cambio de progress Y el último stage
+  // conocido para poder mostrarlos al usuario mientras dura el stall.
   const lastProgressRef = useRef<{ value: number; at: number }>({ value: -1, at: 0 });
   const [isStalled, setIsStalled] = useState(false);
+  const [, forceTick] = useState(0); // re-render cada 1s para actualizar el reloj
+
   useEffect(() => {
     if (!isJobActive) {
       setIsStalled(false);
@@ -74,24 +99,34 @@ export function ExamDetailPage({ examId }: { examId: string }) {
     }
     const now = Date.now();
     if (jobProgress !== lastProgressRef.current.value) {
+      // El progreso cambió: reset del reloj, sin stall.
       lastProgressRef.current = { value: jobProgress, at: now };
       setIsStalled(false);
-      const timer = setTimeout(() => setIsStalled(true), STALL_TIMEOUT_MS);
-      return () => clearTimeout(timer);
+      return;
     }
-    // No cambió el progress: si ya pasó el timeout desde el último cambio,
-    // marcar stalled. (No re-armamos: el siguiente cambio lo resetea.)
+    // Sin cambio: comprobar si ya pasó el umbral.
     const elapsed = now - lastProgressRef.current.at;
     if (elapsed > STALL_TIMEOUT_MS) setIsStalled(true);
   }, [isJobActive, jobProgress]);
+
+  // Tick cada 1s para que el "hace Xs" se actualice en vivo durante el stall
+  // (y para que la comprobación del umbral se reevalúe aunque `jobProgress`
+  // no cambie). Solo corre mientras hay un job activo.
+  useEffect(() => {
+    if (!isJobActive) return;
+    const id = setInterval(() => forceTick((n) => n + 1), 1000);
+    return () => clearInterval(id);
+  }, [isJobActive]);
+
+  const stalledSeconds = lastProgressRef.current.at
+    ? Math.floor((Date.now() - lastProgressRef.current.at) / 1000)
+    : 0;
 
   // --- Fin del job: race guard + invalidaciones + toast ---
   useEffect(() => {
     if (!activeJobId || !examQuery.data) return;
     if (jobStatus !== 'DONE' && jobStatus !== 'FAILED') return;
 
-    // Race guard: el examen ya tiene un `last_analysis_at` posterior al
-    // `updated_at` del job → es un job viejo recuperado de sessionStorage.
     const examAnalyzedAt = examQuery.data.lastAnalysisAt
       ? new Date(examQuery.data.lastAnalysisAt).getTime()
       : 0;
@@ -108,7 +143,7 @@ export function ExamDetailPage({ examId }: { examId: string }) {
       const conf = jobResult?.aiConfidence;
       toast.success(
         conf !== undefined && conf !== null
-          ? `Análisis completado. Confianza IA: ${(Number(conf) * 100).toFixed(1)}%`
+          ? `Análisis completado. Confianza IA: ${Number(conf).toFixed(1)}%`
           : 'Análisis completado.',
       );
       setActiveJobId(null);
@@ -117,8 +152,7 @@ export function ExamDetailPage({ examId }: { examId: string }) {
       toast.error(jobError ?? 'El análisis de IA falló. Intente nuevamente.');
       setActiveJobId(null);
     }
-     
-  }, [activeJobId, jobStatus, jobResult?.aiConfidence, jobError, examId, queryClient, jobUpdatedAt]);
+  }, [activeJobId, jobStatus, jobResult?.aiConfidence, jobError, examId, queryClient, jobUpdatedAt, examQuery.data, setActiveJobId]);
 
   const handleStartAnalysis = () => {
     startAnalysis.mutate(undefined, {
@@ -146,9 +180,6 @@ export function ExamDetailPage({ examId }: { examId: string }) {
 
   const exam = examQuery.data;
   const isAnalyzing = startAnalysis.isPending || exam.status === 'IN_ANALYSIS' || isJobActive;
-  const hasJobTracking = Boolean(activeJobId) || isJobActive;
-  const showIndeterminate = isAnalyzing && (!hasJobTracking || isStalled);
-  const stage = jobQuery.data?.stage ?? 'Preparando análisis';
 
   return (
     <div className="space-y-6">
@@ -187,28 +218,38 @@ export function ExamDetailPage({ examId }: { examId: string }) {
       {isAnalyzing ? (
         <Card>
           <CardContent className="flex flex-col gap-2">
-            {showIndeterminate ? (
+            {/* Cabecera: siempre mostramos el stage real del backend. */}
+            <p className="flex items-center gap-2 text-sm font-medium">
+              <BrainCircuit className="size-4 text-primary" aria-hidden />
+              <span className="flex-1">
+                {isStalled
+                  ? <>Procesando: <span className="font-semibold">{jobStage}</span></>
+                  : <>{jobStage}…</>}
+              </span>
+              {!isStalled && (
+                <span className="tabular-nums text-muted-foreground">{jobProgress}%</span>
+              )}
+            </p>
+
+            {isStalled ? (
               <>
-                <p className="flex items-center gap-2 text-sm font-medium">
-                  <BrainCircuit className="size-4 animate-pulse text-primary" aria-hidden />
-                  {isStalled ? 'Procesando… (etapa silenciosa)' : 'Análisis en curso…'}
-                </p>
-                <Progress aria-label="Análisis en curso (sin progreso)" />
+                {/* Barra indeterminada (sin value → Radix la pinta como animación). */}
+                <Progress aria-label={`Análisis en curso: ${jobStage}`} />
                 <p className="text-xs text-muted-foreground">
-                  {isStalled
-                    ? 'La etapa actual (carga de modelo o clasificación) no reporta progreso granular. Los resultados aparecerán al completarse.'
-                    : 'El análisis lo inició otra sesión o la página se recargó. Los resultados aparecerán al completarse.'}
+                  Esta etapa no reporta progreso granular. Lleva{' '}
+                  <span className="font-medium">{formatElapsed(stalledSeconds)}</span> en{' '}
+                  <span className="font-medium">{jobStage}</span>.
+                  {jobStage.toLowerCase().includes('motor') && (
+                    <> La primera ejecución tras arrancar el worker carga el modelo de IA en memoria (15–40 s en Windows). Las siguientes serán mucho más rápidas.</>
+                  )}
+                  {jobStage.toLowerCase().includes('niza') && (
+                    <> La clasificación de Niza codifica los términos contra el glosario completo; puede tardar varios minutos la primera vez, pero el precomputado la reduce a segundos.</>
+                  )}
+                  {' '}Los resultados aparecerán al completarse.
                 </p>
               </>
             ) : (
               <>
-                <p className="flex items-center gap-2 text-sm font-medium">
-                  <BrainCircuit className="size-4 text-primary" aria-hidden />
-                  {stage}…
-                  <span className="ml-auto tabular-nums text-muted-foreground">
-                    {jobProgress}%
-                  </span>
-                </p>
                 <Progress value={jobProgress} aria-label={`Progreso del análisis: ${jobProgress}%`} />
                 <p className="text-xs text-muted-foreground">
                   El análisis se ejecuta en segundo plano; puede revisar los datos mientras espera.

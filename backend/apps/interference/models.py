@@ -39,6 +39,31 @@ class Interference(UUIDModel, TimeStampedModel):
         "puntuación",
         validators=[MinValueValidator(0.0), MaxValueValidator(100.0)],
     )
+    # --- Scores individuales por enfoque (0-100) ---
+    # Permiten que el frontend ordene cada pestaña (Fonéticas / Semánticas /
+    # Visuales) por SU criterio, no por el score fusionado global.
+    # Nullable: interferencias persistidas antes de esta migración no los
+    # tienen; el frontend cae al `score` global como fallback (ver
+    # interferences-tab.tsx::sortByFocus). `null` también significa "el
+    # enfoque no aplicaba" (p. ej. ref sin imagen -> visual_score=None).
+    visual_score = models.FloatField(
+        "score visual",
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(0.0), MaxValueValidator(100.0)],
+    )
+    phonetic_score = models.FloatField(
+        "score fonético",
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(0.0), MaxValueValidator(100.0)],
+    )
+    semantic_score = models.FloatField(
+        "score semántico",
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(0.0), MaxValueValidator(100.0)],
+    )
     explanation = models.TextField("explicación")
     source = models.CharField(
         "origen",

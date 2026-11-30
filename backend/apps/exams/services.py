@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from django.conf import settings
 from django.db import transaction
 
 from apps.ai_engine.interfaces import SignContext
@@ -24,6 +25,28 @@ logger = logging.getLogger("ocpi.exams")
 # TTL del candado lógico por examen (SETNX en Redis/LocMem): cubre el análisis
 # completo y actúa como red de seguridad si el worker muere a mitad de camino.
 ANALYSIS_LOCK_TTL_SECONDS = 600
+
+
+def analysis_lock_ttl() -> int:
+    """TTL del lock de análisis: único punto de verdad (rev 6, cierra H3).
+
+    Nunca menor que el límite DURO de la tarea + 30 s de margen. Lo comparten:
+
+    - ``start_analysis`` (adquiere y transfiere el token a run_analysis): si
+      adquiriera con ``ANALYSIS_LOCK_TTL_SECONDS`` a secas, el lock expiraría
+      a los 600 s de un análisis de hasta 1020 s — exactamente la ventana que
+      ``_ANALYSIS_LOCK_TTL`` de la tarea cerraba solo para su rama sin token.
+    - ``run_analysis`` (``apps/exams/tasks.py`` rev 6:
+      ``_ANALYSIS_LOCK_TTL = analysis_lock_ttl()``).
+    - ``revert_stale_analyses`` (sweeper de beat): corte = ttl + 60 s, que
+      por construcción queda SIEMPRE por encima del límite duro.
+
+    Si se sube CELERY_TASK_TIME_LIMIT, TTL y corte suben solos.
+    """
+    return max(
+        ANALYSIS_LOCK_TTL_SECONDS,
+        int(getattr(settings, "CELERY_TASK_TIME_LIMIT", 0) or 0) + 30,
+    )
 
 
 # =============================================================================
@@ -204,7 +227,7 @@ def start_analysis(exam: Exam, user: "User", request: "Request") -> str:
       bajo lock (TOCTOU) como segunda línea de defensa en PostgreSQL.
     """
     lock_name = f"analysis:{exam.pk}"
-    lock_token = acquire_lock(lock_name, ANALYSIS_LOCK_TTL_SECONDS)
+    lock_token = acquire_lock(lock_name, analysis_lock_ttl())
     if lock_token is None:
         raise business_conflict("El análisis ya está en proceso.", "ANALYSIS_IN_PROGRESS")
 

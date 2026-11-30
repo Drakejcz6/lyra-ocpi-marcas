@@ -6,11 +6,12 @@ que el motor no conoce Django y puede vivir en cualquier proceso/proyecto.
 
 Nota de hashabilidad: todos los dataclasses son ``frozen=True``, lo que
 implica que ``__hash__`` se genera automáticamente. ``__hash__`` fallará en
-runtime si algún campo es una ``list`` (p. ej. ``InterferenceItem.similarity_types``
-o ``DraftDictamenResult.legal_basis``). En la práctica estas instancias NO se
-hashean (se pasan por argumento entre procesos o se serializan); si en algún
-momento se hace ``set(items)`` o se usan como clave de dict, ese hash fallará.
-Si eso ocurre, migrar los ``list`` a ``tuple`` es la solución.
+runtime si algún campo es una ``list`` (p. ej. ``InterferenceItem.similarity_types``,
+``DraftDictamenResult.legal_basis`` o ``DistinctivenessResult.reasoning_steps``).
+En la práctica estas instancias NO se hashean (se pasan por argumento entre
+procesos o se serializan); si en algún momento se hace ``set(items)`` o se
+usan como clave de dict, ese hash fallará. Si eso ocurre, migrar los ``list``
+a ``tuple`` es la solución.
 
 Warmup del motor (fix cold-start): ``AIEngine.warmup()`` es un hook opcional
 que las implementaciones pesadas (``RealAIEngine``) sobrescriben para cargar
@@ -57,6 +58,14 @@ class SignContext:
       (``ExamDocument(doc_type=POWER)``). Si es ``None``, el motor devuelve
       un ``PowerValidationResult`` con issue ERROR, no excepción.
 
+    - ``power_text``: texto YA extraído del PDF del poder (nativo + OCR
+      fallback) por ``apps.common.pdf_text.extract_text``. Lo rellena
+      ``apps.documents.services.run_power_validation`` antes de llamar a
+      ``engine.ocr_power(ctx)``. Si viene vacío (``None`` o ``""``), el
+      motor es libre de extraerlo por su cuenta desde
+      ``power_document_path``. Este campo evita que el engine repita el
+      trabajo de OCR cuando el servicio ya lo hizo.
+
     - ``reference_trademarks``: marcas existentes contra las que comparar.
       Cada elemento debe exponer al menos ``name`` (o ``trademark_name``),
       ``niza_class``. Opcionales: ``description``, ``holder``,
@@ -95,6 +104,10 @@ class SignContext:
     # ya descargadas desde storage). Ver contrato en el docstring de la clase.
     sign_image_path: str | None = None
     power_document_path: str | None = None
+    # Texto ya extraído (nativo + OCR) por apps.common.pdf_text. Si es None
+    # o "", el motor puede extraerlo desde `power_document_path`. Rellenado
+    # por apps.documents.services.run_power_validation antes de ocr_power().
+    power_text: str | None = None
 
     # Catálogos pre-cargados (evitan que el motor consulte BD, que no conoce).
     reference_trademarks: tuple[Any, ...] = ()
@@ -103,17 +116,29 @@ class SignContext:
 
 @dataclass(frozen=True)
 class InterferenceItem:
-    """Candidato de interferencia detectado por el motor."""
+    """Una marca de referencia que interfiere con el signo solicitado.
+
+    `score` es el global fusionado (pesos visual/fonético/semántico) que se
+    usa para el orden por defecto. Los `*_score` individuales permiten al
+    frontend ordenar cada pestaña por SU criterio y mostrar el desglose al
+    examinador. Son opcionales (None) para compatibilidad con resultados ya
+    persistidos antes de existir estos campos.
+    """
 
     trademark_name: str
     holder: str
     niza_class: int
-    similarity_types: list[str] = field(default_factory=list)  # VISUAL|PHONETIC|SEMANTIC|CONCEPTUAL
-    score: float = 0.0  # 0-100
-    explanation: str = ""
-    source: str = "NATIONAL"  # NATIONAL|INTERNATIONAL
+    similarity_types: list[str]  # ["VISUAL", "PHONETIC", "SEMANTIC"] que superaron umbral
+    score: float  # global fusionado 0-100
+    explanation: str
+    source: str
     registration_number: str | None = None
     visual_similarity_url: str | None = None
+    # Scores individuales 0-100 (None si el enfoque no aplica a este ref:
+    # p. ej. refs sin imagen no tienen visual_score).
+    visual_score: float | None = None
+    phonetic_score: float | None = None
+    semantic_score: float | None = None
 
 
 @dataclass(frozen=True)
@@ -139,8 +164,61 @@ class NizaValidationResult:
 
 
 @dataclass(frozen=True)
+class ReasoningStep:
+    """Un paso del razonamiento que llevó a la decisión de distintividad.
+
+    Traza AUDITABLE: ``title`` es la acción realizada y ``detail`` el
+    resultado específico de esa acción para ESTE signo, con la evidencia
+    citada. No es el monólogo crudo del LLM: texto controlado, determinista
+    cuando lo genera ``distinctiveness_trace.build_trace``.
+
+    Reglas de emisión (innegociables):
+    - El ÚLTIMO paso SIEMPRE es la decisión + su fundamento
+      (``normative_reference``).
+    - La evidencia es específica (qué término, qué catálogo, qué clase);
+      nunca opiniones genéricas tipo "la marca parece débil".
+    - Si el motor no tiene evidencia para un paso, el paso se omite: la
+      traza honesta es corta, no rellena.
+    """
+
+    title: str
+    detail: str
+
+
+@dataclass(frozen=True)
+class DistinctivenessCriterion:
+    """Criterio ponderado en la evaluación de distintividad, con veredicto.
+
+    ``key`` es estable (para tests/i18n): GENERIC_TERM, DESCRIPTIVE_TERM,
+    LAUDATORY_TERM, COINED_TERM, SUGGESTIVE, LACKING_DISTINCTIVENESS...
+    ``impact``: STRENGTHENS (fortalece la distintividad) | WEAKENS (la
+    debilita) | NEUTRAL (ponderado sin efecto decisivo).
+    ``source``: origen de la evidencia (p. ej. "productos del expediente y
+    glosario Niza", nombre del lexicón del motor). Vacío si no aplica.
+    """
+
+    key: str
+    label: str
+    impact: str = "NEUTRAL"  # STRENGTHENS | WEAKENS | NEUTRAL
+    evidence: str = ""
+    source: str = ""
+
+
+@dataclass(frozen=True)
 class DistinctivenessResult:
-    """Evaluación de distintividad (regla de negocio: IA solo recomienda)."""
+    """Evaluación de distintividad (regla de negocio: IA solo recomienda).
+
+    Traza de decisión (por qué se llegó a ``level``): ``reasoning_steps`` y
+    ``criteria`` son OPCIONALES para compatibilidad con resultados ya
+    persistidos antes de existir estos campos — el serializador los omite si
+    faltan y el frontend oculta las secciones correspondientes.
+    ``model_version`` identifica el motor que emitió la traza (pie de la
+    sección en el frontend).
+
+    Persistencia: guardar el resultado COMPLETO (``dataclasses.asdict``), no
+    campos seleccionados, para que la traza quede reproducible ante revisión
+    o apelación (mismo principio append-only de la auditoría).
+    """
 
     level: str = "MEDIUM"  # HIGH|MEDIUM|LOW|NONE
     is_generic: bool = False
@@ -150,6 +228,10 @@ class DistinctivenessResult:
     explanation: str = ""
     normative_reference: str = ""
     suggestions: list[str] = field(default_factory=list)
+    # --- Traza de decisión (opcional, backward compatible) ---
+    reasoning_steps: list[ReasoningStep] = field(default_factory=list)
+    criteria: list[DistinctivenessCriterion] = field(default_factory=list)
+    model_version: str = ""
 
 
 @dataclass(frozen=True)
@@ -223,6 +305,13 @@ class AIEngine(ABC):
     El motor no conoce `job_id`: `tasks.py` cierra sobre él y traduce el
     callback a `update_job(job_id, progress=..., stage=...)`.
 
+    Traza de distintividad: ``evaluate_distinctiveness`` DEBE devolver un
+    ``DistinctivenessResult`` con la traza rellena. La forma canónica es
+    pasar el resultado por ``apps.ai_engine.distinctiveness_trace.build_trace``
+    (determinista y auditable); un motor LLM con salida estructurada puede
+    construir la traza él mismo — ``build_trace`` respeta una traza ya
+    presente y no la sobreescribe.
+
     Nota de aprendizaje activo (hallazgo P2.8): cualquier implementación que
     construya el dataset de fine-tuning DEBE leer los pesos de muestreo de
     `settings.AI_FEEDBACK_NEGATIVE_WEIGHT` (feedback CORRECT/REJECT) y
@@ -274,7 +363,12 @@ class AIEngine(ABC):
 
     @abstractmethod
     def evaluate_distinctiveness(self, ctx: SignContext) -> DistinctivenessResult:
-        """Evalúa distintividad, descriptividad y genéricidad del signo."""
+        # Import diferido: interfaces (contrato) no debe depender en top-level
+        # de distinctiveness_trace (implementación). Rompe el ciclo.
+        from .distinctiveness_trace import build_trace
+
+        result = self._evaluate_distinctiveness(ctx)  # tu lógica actual, intacta
+        return build_trace(ctx, result, model_version="stub-1.0")
 
     @abstractmethod
     def ocr_power(self, ctx: SignContext) -> PowerValidationResult:

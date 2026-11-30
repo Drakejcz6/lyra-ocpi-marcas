@@ -5,6 +5,9 @@
 - Latencia simulada configurable (AI_STUB_LATENCY) para validar el polling.
 - Reglas embebidas: poder posterior a la presentación es inválido; términos
   genéricos del rubro reducen distintividad; Niza sugiere clases cercanas.
+- Traza de decisión: ``evaluate_distinctiveness`` devuelve el resultado con
+  la traza auditable (pasos + criterios con evidencia) construida por
+  ``distinctiveness_trace.build_trace`` — la muestra el tab Distintividad.
 - Punto de extensión del aprendizaje activo: el método `sampling_weight`
   documenta la estrategia prevista de fine-tuning (feedback negativo pesa más).
 """
@@ -14,6 +17,7 @@ from datetime import date
 
 from django.conf import settings
 
+from apps.ai_engine.distinctiveness_trace import build_trace
 from apps.ai_engine.interfaces import (
     AIEngine,
     AnalysisBundle,
@@ -127,6 +131,9 @@ _CLASS_NEIGHBOURS: dict[int, tuple[int, ...]] = {
     11: (7, 9),
 }
 
+# Versión de modelo que viaja en la traza de distintividad (modelVersion).
+_MODEL_VERSION = "stub-1.0"
+
 
 class StubAIEngine(AIEngine):
     """Motor stub determinista con latencia simulada (ver módulo)."""
@@ -138,8 +145,13 @@ class StubAIEngine(AIEngine):
 
     @staticmethod
     def _seed(ctx: SignContext) -> int:
+        # `(or "")`: las marcas figurativas legítimamente no traen
+        # denominación (Exam.trademark_name es nullable); con None crasheaba.
         return int(
-            __import__("hashlib").sha256(ctx.trademark_name.lower().encode()).hexdigest()[:12], 16
+            __import__("hashlib")
+            .sha256((ctx.trademark_name or "").lower().encode())
+            .hexdigest()[:12],
+            16,
         )
 
     # ------------------------------------------------------------ metódos --
@@ -189,7 +201,8 @@ class StubAIEngine(AIEngine):
         import random
 
         rng = random.Random(self._seed(ctx) ^ 0x515A)
-        products = ctx.products or ((ctx.trademark_name, ctx.niza_class),)
+        # `(or "")`: nombre None (marca figurativa) no rompe la tupla fallback.
+        products = ctx.products or ((ctx.trademark_name or "", ctx.niza_class),)
         items: list[NizaItemResult] = []
         for term, current in products:
             suggested = current
@@ -227,14 +240,20 @@ class StubAIEngine(AIEngine):
         import random
 
         rng = random.Random(self._seed(ctx) ^ 0xD15C)
-        lowered = ctx.trademark_name.lower()
-        generic_hits = [
-            term
-            for term, words in _GENERIC_TERMS.items()
+        name_display = ctx.trademark_name or "(sin denominación)"
+        lowered = (ctx.trademark_name or "").lower()
+        # FIX: antes la comprensión coleccionaba la CLAVE del dict (la clase,
+        # duplicada por cada palabra que coincidía), no los términos. Mismo
+        # booleano `is_generic`, pero ahora la evidencia de la traza cita las
+        # palabras genéricas realmente detectadas.
+        generic_words = [
+            word
+            for niza, words in _GENERIC_TERMS.items()
+            if niza == ctx.niza_class
             for word in words
-            if word in lowered and term == ctx.niza_class
+            if word in lowered
         ]
-        is_generic = bool(generic_hits)
+        is_generic = bool(generic_words)
         is_descriptive = not is_generic and rng.random() < 0.35
         if is_generic:
             level, confidence = "NONE", float(rng.randint(70, 85))
@@ -246,7 +265,7 @@ class StubAIEngine(AIEngine):
             )
         lacking = level == "NONE"
         explanation = (
-            f"El signo '{ctx.trademark_name}' emplea un término genérico del rubro "
+            f"El signo '{name_display}' emplea un término genérico del rubro "
             "designado, por lo que no distingue el origen comercial (carente de distintividad)."
             if is_generic
             else (
@@ -268,7 +287,7 @@ class StubAIEngine(AIEngine):
             suggestions.append(
                 "Acreditar distintividad adquirida mediante uso efectivo en el mercado."
             )
-        return DistinctivenessResult(
+        result = DistinctivenessResult(
             level=level,
             is_generic=is_generic,
             is_descriptive=is_descriptive,
@@ -277,6 +296,19 @@ class StubAIEngine(AIEngine):
             explanation=explanation,
             normative_reference=normative_reference,
             suggestions=suggestions,
+        )
+        # Traza auditable: los pasos citan las palabras genéricas detectadas
+        # (generic_hits tiene prioridad sobre los hits deterministas que
+        # build_trace computa de productos/glosario) y los criterios llevan
+        # como `source` el lexicón embebido del stub.
+        return build_trace(
+            ctx,
+            result,
+            signals={
+                "generic_hits": generic_words,
+                "lexicon": "lexicón embebido del StubAIEngine (términos genéricos por clase)",
+            },
+            model_version=_MODEL_VERSION,
         )
 
     def ocr_power(self, ctx: SignContext) -> PowerValidationResult:
@@ -383,6 +415,7 @@ class StubAIEngine(AIEngine):
 
     def draft_dictamen(self, ctx: SignContext, bundle: AnalysisBundle) -> DraftDictamenResult:
         self._simulate_latency()
+        name_display = ctx.trademark_name or "(sin denominación)"
         max_interference = max((item.score for item in bundle.interferences.items), default=0.0)
         hard_issue = any(issue.severity == "ERROR" for issue in bundle.power.issues)
         invalid_niza = any(not item.is_valid for item in bundle.niza.items)
@@ -423,17 +456,17 @@ class StubAIEngine(AIEngine):
 
         conclusion = {
             "APPROVE": (
-                f"Se propone proceder al registro de la marca '{ctx.trademark_name}' "
+                f"Se propone proceder al registro de la marca '{name_display}' "
                 f"(expediente {ctx.file_number}), por no presentarse obstáculos en las "
                 "verificaciones de interferencia, clasificación, distintividad ni documentación."
             ),
             "OBSERVE": (
                 f"Se propone otorgar al solicitante un plazo para subsanar las observaciones "
-                f"identificadas en el examen de la marca '{ctx.trademark_name}' "
+                f"identificadas en el examen de la marca '{name_display}' "
                 f"(expediente {ctx.file_number})."
             ),
             "REJECT": (
-                f"Se propone denegar el registro de la marca '{ctx.trademark_name}' "
+                f"Se propone denegar el registro de la marca '{name_display}' "
                 f"(expediente {ctx.file_number}) por riesgo de confusión con signos anteriores."
             ),
         }[recommendation]

@@ -1,0 +1,13 @@
+# Dependencias del LLM local de distintividad (opcional).
+# Instalar con el venv del backend activo:
+#   pip install -r requirements-llm.txt
+#
+# CPU (Windows/Linux): wheel precompilado disponible en PyPI.
+#   pip install llama-cpp-python
+# GPU NVIDIA (opcional): usar el índice de wheels precompilados, p. ej.:
+#   pip install llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cu121
+#   (o compilar: CMAKE_ARGS="-DGGML_CUDA=on" pip install llama-cpp-python --no-cache-dir)
+#
+# Nota: versiones sin soporte de response_format.schema siguen funcionando —
+# el código degrada automáticamente al camino sin gramática (extracción JSON).
+llama-cpp-python>=0.2.60

@@ -55,3 +55,45 @@ EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
 EMAIL_HOST = env("EMAIL_HOST", default="localhost")  # noqa: F405
 EMAIL_PORT = env.int("EMAIL_PORT", default=25)  # noqa: F405
 DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", default="ocpi@ocpi.cu")  # noqa: F405
+
+
+# ------------------------------------------------- guard de arranque (P0/P1) --
+# Falla ruidosamente ANTES de servir tráfico si falta un secreto real.
+# Mejor un 500 de arranque visible que un sistema "funcionando" firmado con
+# una clave de desarrollo o PII persistida sin cifrar.
+from django.core.exceptions import ImproperlyConfigured
+
+# 1) SECRET_KEY real (la default de base.py vale "insecure-dev-key..."): con
+#    ella se FIRMAN los JWT (SIMPLE_JWT["SIGNING_KEY"] = SECRET_KEY) — un
+#    default conocido permite falsificar tokens de cualquier usuario.
+_INSECURE_SECRET_DEFAULT = "insecure-dev-key-DO-NOT-USE-IN-PROD"
+if not SECRET_KEY or SECRET_KEY == _INSECURE_SECRET_DEFAULT:
+    raise ImproperlyConfigured(
+        "Producción: SECRET_KEY real obligatoria (el default de desarrollo "
+        "se usa para firmar JWT — nunca arrancar con él)."
+    )
+
+# 2) DATABASE_URL presente (base.py ya falla si falta; doble verificación
+#    explícita en prod por si se redirige la configuración).
+if not DATABASE_URL:
+    raise ImproperlyConfigured(
+        "Producción: DATABASE_URL obligatorio (backend/.env). La credencial "
+        "histórica quedó en el historial de git: ROTA la contraseña en "
+        "PostgreSQL antes de desplegar."
+    )
+
+# 3) Clave de cifrado PII: no debe existir ruta donde la PII se persista sin
+#    cifrar (apps/common/crypto.py). El keyring multi-versión usa CURRENT;
+#    la variable histórica PII_ENCRYPTION_KEY solo como compatibilidad.
+if not (PII_ENCRYPTION_KEY_CURRENT or PII_ENCRYPTION_KEY):
+    raise ImproperlyConfigured(
+        "Producción: PII_ENCRYPTION_KEY_CURRENT obligatoria — la PII "
+        "(datos del solicitante) no se persiste sin cifrar."
+    )
+
+# 4) [opcional, descomentar si la política de prod exige el motor real]
+#    Un despliegue con StubAIEngine respondería dictámenes simulados.
+# if AI_ENGINE_CLASS == "apps.ai_engine.stub.StubAIEngine":
+#     raise ImproperlyConfigured(
+#         "Producción: AI_ENGINE_CLASS no puede ser el StubAIEngine."
+#     )

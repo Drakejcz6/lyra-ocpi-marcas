@@ -3,6 +3,15 @@
 /**
  * Layout principal autenticado: sidebar con navegación por rol, header con
  * usuario/institución, breadcrumbs y footer sticky (min-h-screen flex-col + mt-auto).
+ *
+ * Filtrado por rol (coherente con el backend, apps/common/exam_access.py):
+ *  - EXAMINER y SUPERVISOR: ven la sección "Examen" completa (Panel, Cola,
+ *    Lotes, Glosario) porque son roles de negocio.
+ *  - ADMIN: NO accede a negocio. Solo ve "Panel" (landing universal) y la
+ *    sección "Administración". Si el sidebar le mostrara "Cola de exámenes"
+ *    o "Lotes", al pulsar recibiría 403 del backend (incoherencia UX).
+ *  - `Panel` (`/`) no lleva `roles`: es la landing común y muestra contenido
+ *    adaptado al rol desde dentro del propio componente.
  */
 import type { ReactNode } from 'react';
 import {
@@ -44,14 +53,23 @@ export interface NavItem {
   parent?: { label: string };
 }
 
+/**
+ * Roles con acceso a negocio (expedientes). ADMIN gestiona el sistema y no
+ * debe ver la sección "Examen". Coincide con apps/niza/permissions.py
+ * (ROLE_EXAMINER, ROLE_SUPERVISOR) y apps/common/exam_access.py.
+ */
+const BUSINESS_ROLES: Role[] = ['EXAMINER', 'SUPERVISOR'];
+
 const NAV_SECTIONS: { title: string; items: NavItem[] }[] = [
   {
     title: 'Examen',
     items: [
+      // Panel: landing universal, el componente decide qué mostrar según rol.
       { label: 'Panel', path: '/', icon: <LayoutDashboard className="size-4" aria-hidden /> },
-      { label: 'Cola de exámenes', path: '/exams', icon: <FileStack className="size-4" aria-hidden /> },
-      { label: 'Lotes de documentos', path: '/batch', icon: <FileClock className="size-4" aria-hidden /> },
-      { label: 'Glosario Niza', path: '/glossary', icon: <BookOpenText className="size-4" aria-hidden /> },
+      // Resto de la sección: solo negocio (EXAMINER/SUPERVISOR).
+      { label: 'Cola de exámenes', path: '/exams', icon: <FileStack className="size-4" aria-hidden />, roles: BUSINESS_ROLES },
+      { label: 'Lotes de documentos', path: '/batch', icon: <FileClock className="size-4" aria-hidden />, roles: BUSINESS_ROLES },
+      { label: 'Glosario Niza', path: '/glossary', icon: <BookOpenText className="size-4" aria-hidden />, roles: BUSINESS_ROLES },
     ],
   },
   {
@@ -85,7 +103,12 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 
       <nav className="flex-1 space-y-5 px-2" aria-label="Navegación principal">
         {NAV_SECTIONS.map((section) => {
-          const items = section.items.filter((item) => !item.roles || (user && item.roles.includes(user.role)));
+          // Un item es visible si (a) no tiene restricción de rol, o
+          // (b) el usuario está autenticado y su rol está en la lista.
+          const items = section.items.filter((item) => {
+            if (!item.roles) return true;
+            return Boolean(user && item.roles.includes(user.role));
+          });
           if (items.length === 0) return null;
           return (
             <div key={section.title}>

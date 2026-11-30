@@ -31,6 +31,7 @@ class AuditAction:
     USER_UPDATED = "USER_UPDATED"
     USER_DELETED = "USER_DELETED"
     BATCH_UPLOADED = "BATCH_UPLOADED"
+    DOCUMENT_UPLOADED = "DOCUMENT_UPLOADED"
     PII_KEY_ROTATED = "PII_KEY_ROTATED"  # hallazgo 5: rotación de la clave PII (aditivo)
     # Retención de datos (hallazgo P2.5): eventos de las purgas programadas.
     # AuditEvent es append-only: estos eventos REGISTRAN la purga, jamás la

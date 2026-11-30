@@ -16,3 +16,4 @@ pytesseract>=0.3.13,<0.4
 # El binario de Tesseract debe instalarse por separado (ver INSTALL.md):
 # - Windows: https://github.com/UB-Mannheim/tesseract/wiki (incluye spa)
 # - Linux:   sudo apt install tesseract-ocr tesseract-ocr-spa
+

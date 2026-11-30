@@ -3,7 +3,8 @@
 /**
  * Tab Distintividad: evaluación de la capacidad distintiva del signo conforme
  * a la Ley No. 17/1999 "De Signos Distintivos", con indicadores de genérico y
- * descriptivo, alerta de carencia y sugerencias del sistema.
+ * descriptivo, alerta de carencia, sugerencias del sistema y la traza de la
+ * decisión del modelo (pasos del razonamiento y criterios con evidencia).
  */
 import type { ReactNode } from 'react';
 import { BrainCircuit, CheckCircle2, CircleAlert, ShieldAlert } from 'lucide-react';
@@ -11,16 +12,49 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ApiError } from '@/shared/api/api-error';
 import { useDistinctiveness } from '@/features/exams/hooks';
-import { DISTINCTIVENESS_LABELS, EmptyState, ErrorState, ScoreBadge, SectionCard, ToneBadge } from '@/shared/ui/bits';
-import type { DistinctivenessResult } from '@/shared/types';
+import {
+  DISTINCTIVENESS_LABELS,
+  EmptyState,
+  ErrorState,
+  ScoreBadge,
+  SectionCard,
+  ToneBadge,
+} from '@/shared/ui/bits';
+import type {
+  CriterionImpact,
+  DistinctivenessCriterion,
+  DistinctivenessResult,
+  ReasoningStep,
+} from '@/shared/types';
 
 type LevelTone = 'success' | 'warning' | 'danger';
+type ImpactTone = LevelTone | 'neutral';
 
 /** Tono semántico del nivel de distintividad. */
 function levelTone(level: DistinctivenessResult['level']): LevelTone {
   if (level === 'HIGH') return 'success';
   if (level === 'MEDIUM') return 'warning';
   return 'danger';
+}
+
+/** Presentación del veredicto de un criterio. */
+const IMPACT_META: Record<CriterionImpact, { label: string; tone: ImpactTone }> = {
+  STRENGTHENS: { label: 'Fortalece', tone: 'success' },
+  WEAKENS: { label: 'Debilita', tone: 'danger' },
+  NEUTRAL: { label: 'Neutro', tone: 'neutral' },
+};
+
+/** Badge del veredicto de un criterio (el neutro usa chip apagado, no ToneBadge). */
+function ImpactBadge({ impact }: { impact: CriterionImpact }) {
+  const { label, tone } = IMPACT_META[impact];
+  if (tone === 'neutral') {
+    return (
+      <span className="rounded-full border px-2 py-0.5 text-xs font-medium text-muted-foreground">
+        {label}
+      </span>
+    );
+  }
+  return <ToneBadge tone={tone}>{label}</ToneBadge>;
 }
 
 /** Mini tarjeta de indicador. */
@@ -44,6 +78,40 @@ function BooleanIndicator({ value }: { value: boolean }) {
       )}
       {value ? 'Sí' : 'No'}
     </p>
+  );
+}
+
+/** Paso numerado de la traza de razonamiento del modelo. */
+function ReasoningStepItem({ step, index }: { step: ReasoningStep; index: number }) {
+  return (
+    <li className="flex gap-3">
+      <span
+        className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold"
+        aria-hidden
+      >
+        {index + 1}
+      </span>
+      <div className="space-y-1">
+        <p className="text-sm font-medium">{step.title}</p>
+        <p className="text-sm leading-relaxed text-muted-foreground">{step.detail}</p>
+      </div>
+    </li>
+  );
+}
+
+/** Criterio ponderado por el modelo, con veredicto y evidencia. */
+function CriterionItem({ criterion }: { criterion: DistinctivenessCriterion }) {
+  return (
+    <li className="rounded-lg border p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm font-medium">{criterion.label}</p>
+        <ImpactBadge impact={criterion.impact} />
+      </div>
+      <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{criterion.evidence}</p>
+      {criterion.source ? (
+        <p className="mt-2 text-xs text-muted-foreground">Fuente de la evidencia: {criterion.source}</p>
+      ) : null}
+    </li>
   );
 }
 
@@ -107,9 +175,53 @@ export function DistinctivenessTab({ examId, hasAnalysis }: { examId: string; ha
         </Alert>
       ) : null}
 
-      <SectionCard title="Evaluación del signo" description="Análisis de la IA sobre la capacidad distintiva">
+      <SectionCard
+        title="Evaluación del signo"
+        description="Resumen del análisis de la IA sobre la capacidad distintiva"
+      >
         <p className="text-sm leading-relaxed">{data.explanation}</p>
       </SectionCard>
+
+      {data.reasoningSteps ? (
+        <SectionCard
+          title="Cómo llegó a esta decisión"
+          description="Pasos que siguió el modelo y su conclusión final"
+        >
+          {data.reasoningSteps.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              El motor no registró pasos de razonamiento para este signo.
+            </p>
+          ) : (
+            <ol className="space-y-4" aria-label="Pasos del razonamiento">
+              {data.reasoningSteps.map((step, index) => (
+                <ReasoningStepItem key={`step-${index}`} step={step} index={index} />
+              ))}
+            </ol>
+          )}
+          {data.modelVersion ? (
+            <p className="mt-4 text-xs text-muted-foreground">Generado por: {data.modelVersion}</p>
+          ) : null}
+        </SectionCard>
+      ) : null}
+
+      {data.criteria ? (
+        <SectionCard
+          title="Criterios evaluados"
+          description="Factores que el modelo ponderó y la evidencia de cada uno"
+        >
+          {data.criteria.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              El motor no registró criterios detallados para este signo.
+            </p>
+          ) : (
+            <ul className="space-y-3" aria-label="Criterios evaluados">
+              {data.criteria.map((criterion, index) => (
+                <CriterionItem key={`${criterion.key}-${index}`} criterion={criterion} />
+              ))}
+            </ul>
+          )}
+        </SectionCard>
+      ) : null}
 
       <SectionCard title="Normativa aplicable">
         <p className="rounded-md bg-muted p-3 text-sm font-medium text-muted-foreground">{data.normativeReference}</p>

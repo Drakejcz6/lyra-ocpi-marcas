@@ -259,12 +259,8 @@ export function DictamenTab({ exam }: { exam: ExamDetail }) {
             >
               <RefreshCw aria-hidden /> Regenerar borrador
             </Button>
-            <Button
-              variant="outline"
-              onClick={() => exportDictamenPdf(draft, exam)}
-              aria-label="Exportar el dictamen a PDF"
-            >
-              <Download aria-hidden /> Exportar PDF
+            <Button onClick={() => void exportDictamenPdf(draft, exam, { useBackend: false })}>
+              Descargar PDF 
             </Button>
           </div>
         }

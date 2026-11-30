@@ -3,15 +3,35 @@
 /**
  * Componentes presentacionales compartidos de la app OCPI.
  * No conocen endpoints ni clientes API (SRP).
+ *
+ * Defensa en profundidad de escalas: `ScoreBadge` y `ConfidenceBanner`
+ * normalizan internamente cualquier valor ≤1 como 0.0-1.0 -> 0-100. El
+ * `http-client` ya normaliza en el boundary de la API, pero esta defensa
+ * evita que un endpoint nuevo (o un mock) que olvide la normalización
+ * muestre "0.87%" en vez de "87%". Ver `shared/api/http-client.ts` para la
+ * documentación de la regla.
  */
 import type { ComponentProps, ReactNode } from 'react';
-import { AlertTriangle, CheckCircle2, CircleAlert, Inbox, RotateCcw, ShieldAlert, TrendingUp } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  CircleAlert,
+  Inbox,
+  RotateCcw,
+  ShieldAlert,
+  TrendingUp,
+} from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
-import type { DistinctivenessLevel, ExamStatus, ModelVersionStatus, DictamenRecommendation } from '@/shared/types';
+import type {
+  DistinctivenessLevel,
+  ExamStatus,
+  ModelVersionStatus,
+  DictamenRecommendation,
+} from '@/shared/types';
 
 /* ----------------------------- etiquetas ES ------------------------------ */
 
@@ -71,6 +91,17 @@ export const MODEL_VERSION_LABELS: Record<ModelVersionStatus, string> = {
   ARCHIVED: 'Archivada',
 };
 
+/* ----------------------- normalización de escalas ------------------------ */
+
+/**
+ * Convierte 0.0-1.0 -> 0-100. Valores >1 se asumen ya en 0-100 y se
+ * devuelven sin cambios. Idempotente. Ver `shared/api/http-client.ts`.
+ */
+function normalizeScore(v: number | null | undefined): number | null {
+  if (v === null || v === undefined) return null;
+  return v <= 1 ? Math.round(v * 100 * 100) / 100 : v;
+}
+
 /* -------------------------------- badges --------------------------------- */
 
 type Tone = 'neutral' | 'info' | 'success' | 'warning' | 'danger' | 'violet';
@@ -106,23 +137,34 @@ export function StatusBadge({ status, className }: { status: ExamStatus; classNa
 
 /**
  * Score/confianza 0-100 con semáforo: <70 rojo, 70-90 ámbar, >90 verde.
+ * Acepta 0.0-1.0 y normaliza internamente (defensa ante endpoints que
+ * olviden la conversión; el http-client ya normaliza en el boundary).
  * Accesibilidad: `role="img"` + `aria-label` con la lectura del nivel de
  * confianza para que lectores de pantalla expresen el semáforo (el texto
  * visible "82%" por sí solo no comunica la política de revisión).
  */
-export function ScoreBadge({ score, label, className }: { score: number | null | undefined; label?: string; className?: string }) {
-  if (score === null || score === undefined) {
+export function ScoreBadge({
+  score,
+  label,
+  className,
+}: {
+  score: number | null | undefined;
+  label?: string;
+  className?: string;
+}) {
+  const normalized = normalizeScore(score);
+  if (normalized === null) {
     return (
       <ToneBadge tone="neutral" className={className} role="img" aria-label="Sin análisis de IA">
         Sin análisis
       </ToneBadge>
     );
   }
-  const tone: Tone = score > 90 ? 'success' : score >= 70 ? 'warning' : 'danger';
+  const tone: Tone = normalized > 90 ? 'success' : normalized >= 70 ? 'warning' : 'danger';
   const levelDescription =
-    score > 90
+    normalized > 90
       ? 'Confianza alta'
-      : score >= 70
+      : normalized >= 70
         ? 'Confianza media — revisión recomendada'
         : 'Confianza baja — revisión obligatoria';
   return (
@@ -130,10 +172,10 @@ export function ScoreBadge({ score, label, className }: { score: number | null |
       tone={tone}
       className={cn('tabular-nums font-semibold', className)}
       role="img"
-      aria-label={`${levelDescription}: ${score}%`}
+      aria-label={`${levelDescription}: ${normalized}%`}
     >
       {label ? `${label}: ` : ''}
-      {score}%
+      {normalized}%
     </ToneBadge>
   );
 }
@@ -149,9 +191,11 @@ export interface ConfidenceBannerProps {
 /**
  * Banner de recomendación IA. La IA nunca decide sola:
  * <70% exige revisión humana obligatoria; >90% muestra opción opcional de aprobación.
+ * Acepta 0.0-1.0 y normaliza internamente (misma regla que ScoreBadge).
  */
 export function ConfidenceBanner({ confidence, roleCanAutoApprove = false, className }: ConfidenceBannerProps) {
-  if (confidence === null || confidence === undefined) {
+  const normalized = normalizeScore(confidence);
+  if (normalized === null) {
     return (
       <div className={cn('flex items-start gap-3 rounded-lg border bg-muted p-4 text-sm', className)} role="status">
         <Inbox className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
@@ -162,25 +206,25 @@ export function ConfidenceBanner({ confidence, roleCanAutoApprove = false, class
       </div>
     );
   }
-  if (confidence < 70) {
+  if (normalized < 70) {
     return (
       <div className={cn('flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 p-4 text-sm dark:border-red-900 dark:bg-red-950/40', className)} role="alert">
         <ShieldAlert className="mt-0.5 size-4 shrink-0 text-red-700 dark:text-red-400" aria-hidden />
         <div>
           <p className="font-semibold text-red-800 dark:text-red-300">Revisión humana obligatoria</p>
           <p className="text-red-800/80 dark:text-red-300/80">
-            La confianza de la IA es del {confidence}%, por debajo del umbral del 70%. El examen debe resolverse con criterio humano.
+            La confianza de la IA es del {normalized}%, por debajo del umbral del 70%. El examen debe resolverse con criterio humano.
           </p>
         </div>
       </div>
     );
   }
-  if (confidence <= 90) {
+  if (normalized <= 90) {
     return (
       <div className={cn('flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm dark:border-amber-900 dark:bg-amber-950/40', className)} role="status">
         <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-400" aria-hidden />
         <div>
-          <p className="font-semibold text-amber-800 dark:text-amber-300">Confianza media ({confidence}%)</p>
+          <p className="font-semibold text-amber-800 dark:text-amber-300">Confianza media ({normalized}%)</p>
           <p className="text-amber-800/80 dark:text-amber-300/80">
             Se recomienda validar cada criterio (interferencias, Niza, distintividad) antes de decidir.
           </p>
@@ -192,7 +236,7 @@ export function ConfidenceBanner({ confidence, roleCanAutoApprove = false, class
     <div className={cn('flex items-start gap-3 rounded-lg border border-green-200 bg-green-50 p-4 text-sm dark:border-green-900 dark:bg-green-950/40', className)} role="status">
       <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-green-700 dark:text-green-400" aria-hidden />
       <div>
-        <p className="font-semibold text-green-800 dark:text-green-300">Confianza alta ({confidence}%)</p>
+        <p className="font-semibold text-green-800 dark:text-green-300">Confianza alta ({normalized}%)</p>
         <p className="text-green-800/80 dark:text-green-300/80">
           La recomendación de la IA es coherente con los criterios examinados.
           {roleCanAutoApprove ? ' Existe la opción opcional de aprobación automática, pero la decisión final siempre es humana.' : ' La decisión final es del examinador.'}

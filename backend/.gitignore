@@ -37,3 +37,9 @@ backend/ml_models/*
 *.traineddata
 *.bin
 *.h5
+
+# Modelos de IA
+ai_models/
+*.bin
+*.safetensors
+*.gguf

@@ -5,7 +5,7 @@ import os
 from django.db.models import QuerySet
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import OpenApiResponse, extend_schema
-from rest_framework import generics
+from rest_framework import generics, settings, status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -13,7 +13,11 @@ from rest_framework.views import APIView
 
 from apps.batch import tasks
 from apps.batch.models import ALLOWED_EXTENSIONS, BatchJob
-from apps.batch.serializers import BatchStatusSerializer, BatchUploadSerializer
+from apps.batch.serializers import (
+    BatchStatusSerializer,
+    BatchUploadSerializer,
+    BatchCreatedSerializer,
+)
 from apps.batch.services import assert_batch_limits, create_batch
 from apps.common.exceptions import ApiError
 from apps.common.idempotency import (
@@ -103,7 +107,7 @@ class BatchUploadView(APIView):
 
         job = create_batch(file_names=names, created_by=request.user, request=request)
         tasks.process_batch.delay(str(job.pk))
-        return Response({"batch_id": str(job.pk)}, status=201)
+        return Response(BatchCreatedSerializer({"batch_id": str(job.pk)}).data, status=201)
 
 
 class BatchStatusView(APIView):
@@ -171,8 +175,18 @@ class BatchCollectionView(BatchUploadView):
         operation_id="batch_upload",
     )
     def post(self, request: Request, *args: object, **kwargs: object) -> Response:
-        """Delega en BatchUploadView (POST crea el lote)."""
-        return BatchUploadView.post(self, request, *args, **kwargs)
+        if not getattr(settings, "BATCH_ENABLED", False):
+            return Response(
+                {
+                    "detail": (
+                        "El procesamiento por lotes no está habilitado: el pipeline "
+                        "de importación real de archivos aún no está implementado. "
+                        "Use el alta individual de expedientes."
+                    ),
+                    "code": "BATCH_DISABLED",
+                },
+                status=status.HTTP_501_NOT_IMPLEMENTED,
+            )
 
     @extend_schema(
         request=None,

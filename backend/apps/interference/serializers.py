@@ -20,6 +20,27 @@ class InterferenceSerializer(serializers.ModelSerializer):
         source="registration_number", required=False, allow_blank=True
     )
     visualSimilarityUrl = serializers.SerializerMethodField()
+    # ── Scores individuales por enfoque (0-100) ──
+    # Nullable: null significa "el motor no calculó ese enfoque para el
+    # ítem" (ref sin imagen, etc.) o "persistido antes de la migración".
+    # El frontend los usa para ordenar cada pestaña por su criterio; si
+    # son null, cae al `score` fusionado (`sortByFocus` en
+    # interferences-tab.tsx).
+    visualScore = serializers.FloatField(
+        source="visual_score",
+        required=False,
+        allow_null=True,
+    )
+    phoneticScore = serializers.FloatField(
+        source="phonetic_score",
+        required=False,
+        allow_null=True,
+    )
+    semanticScore = serializers.FloatField(
+        source="semantic_score",
+        required=False,
+        allow_null=True,
+    )
 
     class Meta:
         model = Interference
@@ -34,6 +55,9 @@ class InterferenceSerializer(serializers.ModelSerializer):
             "source",
             "registrationNumber",
             "visualSimilarityUrl",
+            "visualScore",
+            "phoneticScore",
+            "semanticScore",
         )
 
     def get_id(self, obj: Interference) -> str:

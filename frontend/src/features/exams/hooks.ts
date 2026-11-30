@@ -128,26 +128,28 @@ export function useActiveJobId(examId: string): [string | null, (id: string | nu
 /**
  * Estado de un job asíncrono. Polling cada 1 s mientras QUEUED/RUNNING.
  *
- * `staleTime` y `refetchOnWindowFocus: false` evitan refetches redundantes
- * disparados por foco/visibilidad (el polling ya es la fuente de verdad).
- *
- * ⚠️ FIRMA DE `refetchInterval`:
- *   - TanStack Query **v5**: `(query) => query.state.data?.status`
- *   - TanStack Query **v4**: `(data) => data?.status`
- * Ajusta la que corresponda a tu versión. Si usas v4 con la firma de v5,
- * `query` es el JobStatus directamente, `query.state` es `undefined`, y el
- * polling NUNCA se activa (bug silencioso de "progreso congelado").
+ * Robustez (incidente "barra congelada"):
+ *  - `refetchInterval` devuelve 1000 también cuando `data` es `undefined`
+ *    (primer fetch en vuelo). Garantiza que el timer arranque aunque la
+ *    primera evaluación ocurra antes del primer `data`.
+ *  - `refetchIntervalInBackground: true`: el poll continúa si la pestaña
+ *    pierde foco unos segundos (cambio de ventana, devtools, etc.).
+ *  - `staleTime: 0`: no hay razón para cachear un job que cambia cada
+ *    segundo; `refetchInterval` fuerza el fetch de todos modos.
  */
 export function useJobStatus(jobId: string | null) {
   return useQuery({
     queryKey: queryKeys.jobs.status(jobId ?? 'none'),
     queryFn: () => getApiClient().exams.job(jobId as string),
     enabled: Boolean(jobId),
-    staleTime: 500,
+    staleTime: 0,
     refetchOnWindowFocus: false,
+    refetchIntervalInBackground: true,
     refetchInterval: (query) => {
-      // v5: query.state.data?.status
       const status = query.state.data?.status;
+      // Sin data todavía → poll de arranque (el primer fetch puede tardar).
+      // Con data → solo QUEUED/RUNNING mantienen el poll.
+      if (!status) return 1000;
       return status === 'QUEUED' || status === 'RUNNING' ? 1000 : false;
     },
   });
@@ -172,6 +174,29 @@ export function useStartAnalysis(examId: string) {
     mutationFn: () => getApiClient().exams.startAnalysis(examId),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.exams.detail(examId) });
+    },
+    onError: (error) => toast.error(normalizeError(error).message),
+  });
+}
+
+/**
+ * Sube el PDF del poder y refresca las queries relacionadas.
+ *
+ * No dispara el análisis de IA por sí sola: el examinador debe pulsar
+ * "Ejecutar análisis IA" después para que el OCR procese el nuevo PDF.
+ */
+export function useUploadPowerDocument(examId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ file, note }: { file: File; note?: string }) =>
+      getApiClient().exams.powerDocumentUpload(examId, file, note),
+    onSuccess: () => {
+      toast.success(
+        'PDF del poder subido. Ejecute el análisis IA para procesar el OCR.',
+      );
+      void queryClient.invalidateQueries({ queryKey: queryKeys.exams.power(examId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.exams.detail(examId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.exams.audit(examId) });
     },
     onError: (error) => toast.error(normalizeError(error).message),
   });

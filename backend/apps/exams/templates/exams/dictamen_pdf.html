@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Dictamen {{ exam.file_number }} — v{{ draft.version }}</title>
+<style>
+  @page {
+    size: A4;
+    margin: 2cm 2cm 2.5cm 2cm;
+    @bottom-center {
+      content: "Página " counter(page) " de " counter(pages);
+      font-family: Helvetica, Arial, sans-serif;
+      font-size: 9pt;
+      color: #555;
+    }
+  }
+  @page :first { @bottom-center { content: none; } }
+
+  body {
+    font-family: Helvetica, Arial, sans-serif;
+    font-size: 10.5pt;
+    line-height: 1.45;
+    color: #1a1a1a;
+  }
+
+  .section { page-break-before: always; }
+  .section:first-of-type { page-break-before: avoid; }
+
+  table, .keep-together, blockquote { page-break-inside: avoid; }
+  h1, h2, h3 { page-break-after: avoid; }
+
+  h1 { font-size: 16pt; margin: 0 0 4pt; }
+  h2 {
+    font-size: 13pt; margin: 18pt 0 6pt;
+    border-bottom: 1px solid #ccc; padding-bottom: 2pt;
+  }
+  .meta td { padding: 2pt 6pt 2pt 0; vertical-align: top; }
+  .meta td.k { font-weight: bold; width: 30%; }
+  ul { padding-left: 16pt; }
+  li { margin-bottom: 3pt; }
+  .frozen {
+    display: inline-block; margin-top: 6pt;
+    padding: 2pt 8pt; border: 1px solid #900; color: #900;
+    font-size: 9pt; border-radius: 3px; font-weight: bold;
+  }
+  .footer-note {
+    margin-top: 24pt; font-size: 8.5pt; color: #666;
+    border-top: 1px solid #ddd; padding-top: 6pt;
+  }
+  table.products { width: 100%; border-collapse: collapse; margin-top: 6pt; }
+  table.products th, table.products td {
+    border-bottom: 1px solid #eee; padding: 3pt 6pt;
+    text-align: left; font-size: 9.5pt;
+  }
+  table.products th { background: #f4f4f4; }
+</style>
+</head>
+<body>
+
+<!-- ==================== PORTADA ==================== -->
+<div class="section">
+  <h1>Oficina Cubana de la Propiedad Industrial (OCPI)</h1>
+  <h2 style="margin-top:0;">Dictamen de examen sustantivo — Registro de Marcas</h2>
+
+  <table class="meta" style="margin-top:14pt;">
+    <tr><td class="k">Expediente</td><td>{{ exam.file_number }}</td></tr>
+    <tr><td class="k">Clase Niza</td><td>{{ exam.niza_class }}</td></tr>
+    <tr><td class="k">Signo solicitado</td>
+        <td>{{ exam.trademark_name|default:"(sin denominación)" }}</td></tr>
+    <tr><td class="k">Tipo de signo</td><td>{{ exam.get_sign_type_display }}</td></tr>
+    <tr><td class="k">Titular</td><td>{{ exam.applicant.name }}</td></tr>
+    {% if exam.representative %}
+      <tr><td class="k">Representante</td><td>{{ exam.representative.name }}</td></tr>
+    {% endif %}
+    <tr><td class="k">Generado por IA</td>
+        <td>{{ draft.generated_at|date:"d/m/Y H:i" }}</td></tr>
+    <tr><td class="k">Versión</td><td>v{{ draft.version }}</td></tr>
+    <tr><td class="k">Score de confianza IA</td>
+        <td>{{ draft.confidence|floatformat:0 }}%</td></tr>
+    <tr><td class="k">Recomendación</td>
+        <td><strong>{{ recommendation_label }}</strong></td></tr>
+    {% if draft.edited_at %}
+      <tr><td class="k">Editado por</td>
+          <td>{{ edited_by_name }} — {{ draft.edited_at|date:"d/m/Y H:i" }}</td></tr>
+    {% endif %}
+  </table>
+
+  {% if draft.is_frozen %}
+    <div class="frozen">DICTAMEN CONGELADO — examen decidido</div>
+  {% endif %}
+</div>
+
+<!-- ==================== PRODUCTOS REIVINDICADOS ==================== -->
+{% if products %}
+<div class="section">
+  <h2>Productos y servicios reivindicados</h2>
+  <table class="products">
+    <thead><tr><th style="width:14%;">Clase</th><th>Término</th></tr></thead>
+    <tbody>
+      {% for p in products %}
+        <tr><td>{{ p.niza_class }}</td><td>{{ p.term }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+<!-- ==================== I. ANÁLISIS ==================== -->
+{% if draft.analysis %}
+<div class="section">
+  <h2>I. Análisis</h2>
+  <div class="keep-together">{{ draft.analysis|linebreaks }}</div>
+</div>
+{% endif %}
+
+<!-- ==================== II. FUNDAMENTACIÓN ==================== -->
+{% if draft.legal_basis %}
+<div class="section">
+  <h2>II. Fundamentación legal</h2>
+  <ul>
+    {% for basis in draft.legal_basis %}<li>{{ basis }}</li>{% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+<!-- ==================== III. CONCLUSIÓN ==================== -->
+<div class="section">
+  <h2>III. Conclusión</h2>
+  <div class="keep-together">{{ draft.conclusion|linebreaks }}</div>
+
+  <p class="footer-note">
+    Documento generado automáticamente por el sistema OCPI.
+    Dictamen v{{ draft.version }} del {{ draft.generated_at|date:"d/m/Y H:i" }}.
+    {% if draft.is_frozen %}Estado: CONGELADO por decisión terminal del examen.{% endif %}
+  </p>
+</div>
+
+</body>
+</html>

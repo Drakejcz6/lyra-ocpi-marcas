@@ -4,33 +4,32 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from apps.common.exceptions import ApiError
+from apps.common.exam_access import get_exam_for_user
 from apps.niza.models import NizaValidation
-from apps.niza.permissions import EXAM_EXAMINER_FIELD, ROLE_EXAMINER, ROLE_SUPERVISOR
 
 if TYPE_CHECKING:
     from apps.exams.models import Exam
 
 
-def get_exam_or_404(exam_id: Any, *, user: Any = None) -> Exam:
-    """Resuelve el examen o lanza 404 (filtra por rol, ver mensaje anterior)."""
-    from apps.exams.models import Exam  # import diferido: evita ciclos entre apps
+def get_exam_or_404(exam_id: Any, *, user: Any = None) -> "Exam":
+    """Resuelve el examen aplicando la política única (apps.common.exam_access).
 
-    qs = Exam.objects.all()
-    if user is not None and getattr(user, "is_authenticated", False):
-        role = getattr(user, "role", None)
-        if role == ROLE_EXAMINER:
-            qs = qs.filter(**{EXAM_EXAMINER_FIELD: user})
-        elif role != ROLE_SUPERVISOR:
-            qs = qs.none()
+    `user=None` mantiene el comportamiento antiguo (sin filtro) para usos
+    internos sin request (tareas Celery, scripts, tests de servicios).
+    Las vistas SIEMPRE deben pasar `user=request.user`.
+    """
+    if user is None:
+        from apps.common.exceptions import ApiError
+        from apps.exams.models import Exam
 
-    try:
-        return qs.get(pk=exam_id)
-    except Exam.DoesNotExist:
-        raise ApiError("NOT_FOUND", "Examen no encontrado.", 404) from None
+        try:
+            return Exam.objects.get(pk=exam_id)
+        except Exam.DoesNotExist:
+            raise ApiError("NOT_FOUND", "Examen no encontrado.", 404) from None
+    return get_exam_for_user(exam_id, user=user)
 
 
-def get_for_exam(exam: Exam) -> NizaValidation | None:
+def get_for_exam(exam: "Exam") -> NizaValidation | None:
     """Última corrida (mayor `run_number`) del examen, o None.
 
     Prefetch de ítems y select_related de edición para que el serializer no

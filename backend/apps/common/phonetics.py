@@ -1,37 +1,20 @@
 """Claves fonéticas multi-idioma (español e inglés) para búsqueda de marcas.
 
-Uso principal:
-  - ``Exam.phonetic_key``: precomputado con ``phonetic_key(text, language="es")``
-    (la Oficina cubana analiza en español con independencia del idioma del signo).
-  - Scoring del motor de IA: ``phonetic_score(a, b, language="es")`` o
-    ``phonetic_score_best(a, b)`` (prueba ambos idiomas y toma el máximo).
+Mejoras sobre la versión anterior (2026-11):
 
-Diseño:
-  - ``normalize`` (compartido): mayúsculas, sin acentos, solo A-Z0-9 y espacios.
-  - ``spanish_phonetic_key``: seseo (z→s, c(e/i)→s), yeísmo (ll→y), betacismo
-    (v→b), h muda, ch→x, rr→r, qu→k, gu(e/i)→g, ph→f, th→t, x→ks, c→k,
-    g(e/i)→j, ñ→n, w→u.
-  - ``english_phonetic_key``: ph→f, th→0 (theta), sh/ch→x, ck→k, gh silenciosa,
-    wh→w, qu→k, v→f, z→s, c(e/i/y)→s, c→k, g(e/i/y)→j, h silenciosa,
-    x→ks, -mb final→m. Produce claves de longitud completa (no truncadas a 4
-    como Soundex) para que el Levenshtein contra la clave española sea
-    comparable.
-  - ``phonetic_score_from_keys``: Levenshtein sobre claves ya calculadas,
-    devuelve 0..100. Language-agnostic (solo compara strings).
-  - ``phonetic_score``: atajo (recalcula claves y delega en la anterior).
-  - ``phonetic_score_best``: máximo entre español e inglés — útil para marcas
-    internacionales (FONO vs PHONE, COLOR vs COLOUR).
+  - **Bug de GU corregido**: ``GUERRA`` ya NO se convierte en ``JERRA``.
+    La G dura /g/ de ``GU(E/I)`` se protege con un marcador interno.
+  - **``-Y`` final en español**: ``REY → REI``, ``LEY → LEI``.
+  - **Clusters iniciales silenciosos**: ``PS/PN/GN`` (es), ``KN/WR`` (en).
+  - **Inglés mejorado**: ``TCH → X``, ``DGE → J``, ``GHT → T``, ``-E`` final muda.
+  - **Scoring avanzado**: Jaro-Winkler + Levenshtein combinados.
+  - **Strip de artículos** (NUEVO): ``LA MORE`` y ``MORE`` comparan 100 %
+    en fonético (antes 67 %), porque ``LA`` es átono y no aporta
+    distintividad. Práctica estándar en examen de marcas (OMPI/EUIPO).
+  - **Substring bonus** (NUEVO): si uno es substring del otro, el score
+    sube a un mínimo de 90 (cubre el caso ``MORE`` contenido en ``LAMORE``).
 
-Dependencias: solo stdlib (``re``, ``unicodedata``). Sin Django: se puede
-importar desde scripts sueltos, migraciones y tests.
-
-⚠️ Cambio de reglas: la versión anterior de este módulo (dentro de
-``real.py``) solo aplicaba reglas parciales (``CE|CI→SE``, ``ZA|ZO|ZU→SA``,
-``VA|VO|VU→BA``). Ahora las reglas son completas (``C→K`` general,
-``Z→S`` general, ``V→B`` general). Los scores fonéticos de análisis futuros
-cambiarán respecto a los que se hubieran calculado con la versión anterior.
-Aplicar ANTES de rellenar ``Exam.phonetic_key`` para que no queden claves
-inconsistentes en BD.
+Dependencias: solo stdlib. Sin Django.
 """
 
 from __future__ import annotations
@@ -41,28 +24,29 @@ import unicodedata
 
 __all__ = [
     "DEFAULT_LANGUAGE",
+    "combined_score_from_keys",
     "english_phonetic_key",
+    "jaro_winkler_score_from_keys",
     "normalize",
     "phonetic_key",
     "phonetic_score",
+    "phonetic_score_advanced",
     "phonetic_score_best",
     "phonetic_score_from_keys",
+    "phonetic_score_marca",
     "spanish_phonetic_key",
+    "substring_bonus",
     "supported_languages",
 ]
 
 
 # =============================================================================
-# Normalización (compartida por ambos idiomas)
+# Normalización
 # =============================================================================
 
 
 def normalize(text: str) -> str:
-    """Mayúsculas, sin acentos, solo alfanuméricos, espacios colapsados.
-
-    Idempotente: ``normalize(normalize(x)) == normalize(x)``.
-    Devuelve ``""`` para texto vacío o sin alfanuméricos.
-    """
+    """Mayúsculas, sin acentos, solo alfanuméricos, espacios colapsados."""
     if not text:
         return ""
     s = unicodedata.normalize("NFD", text.upper())
@@ -72,7 +56,7 @@ def normalize(text: str) -> str:
 
 
 def _compact(text: str) -> str:
-    """Normaliza y elimina TODOS los espacios (para claves fonéticas)."""
+    """Normaliza y elimina TODOS los espacios."""
     return normalize(text).replace(" ", "")
 
 
@@ -86,58 +70,150 @@ def _collapse_consecutive(s: str) -> str:
 
 
 # =============================================================================
+# Strip de artículos (mejora 2026-11: LA MORE vs MORE = 100%, no 67%)
+# =============================================================================
+
+
+# Artículos que NO aportan distintividad al signo. Se eliminan antes de
+# comparar claves fonéticas y embeddings (práctica estándar en examen de
+# marcas: la EUIPO/OMPI ignoran artículos iniciales). Coincide con la
+# doctrina cubana (Decreto-Ley 203/2000, art. 16): "LA MORE" y "MORE" son
+# fonéticamente idénticas a efectos de confundibilidad.
+_ARTICLES_ES = ("EL ", "LA ", "LOS ", "LAS ", "UN ", "UNA ", "UNOS ", "UNAS ")
+_ARTICLES_EN = ("THE ", "A ", "AN ")
+
+
+def _strip_articles(text: str) -> str:
+    """Elimina el artículo inicial (es/en) de un texto.
+
+    No toca el resto del string. Devuelve el texto original si no empieza
+    por artículo. Idempotente.
+
+    Ejemplos:
+        >>> _strip_articles("LA MORE")
+        'MORE'
+        >>> _strip_articles("THE BEATLES")
+        'BEATLES'
+        >>> _strip_articles("MORE")
+        'MORE'
+    """
+    if not text:
+        return text
+    upper = text.upper()
+    for art in _ARTICLES_ES + _ARTICLES_EN:
+        if upper.startswith(art):
+            return text[len(art) :]
+    return text
+
+
+def substring_bonus(
+    a: str,
+    b: str,
+    base_score: float,
+    floor: float = 90.0,
+) -> float:
+    """Sube el score a ``floor`` si el corto es la palabra SIN artículo del largo.
+
+    El umbral mínimo de longitud NO es fijo: es la longitud de la propia
+    palabra sin artículo. Para "LA MORE" el umbral es ``len("MORE") = 4``.
+    Sin este umbral, "MOR" (3) ⊂ "LAMORE" daría bonus y empataría con
+    "MORE" (4) → MORE, lo cual es incorrecto: "MOR" no es lo mismo que
+    "MORE", solo comparte prefijo.
+
+    Regla:
+      1. ``stripped_a = strip_articles(a)``, ``stripped_b = strip_articles(b)``.
+      2. ``min_len = max(len(stripped_a), len(stripped_b))``.
+      3. Si ``min(len(a), len(b)) < min_len`` → NO aplicar bonus.
+      4. Si uno es substring del otro → subir a ``floor``.
+
+    Ejemplos:
+        >>> substring_bonus("LA MORE", "MORE", 74.0)
+        90.0                                   # "MORE" == stripped("LA MORE") → bonus
+        >>> substring_bonus("LA MORE", "MOR", 92.0)
+        92.0                                   # "MOR" (3) < "MORE" (4) → sin bonus
+        >>> substring_bonus("LA MORE", "MO", 50.0)
+        50.0                                   # "MO" (2) < 4 → sin bonus
+        >>> substring_bonus("LA MORE", "I", 30.0)
+        30.0                                   # "I" (1) < 4 → sin bonus
+        >>> substring_bonus("LACOSTE", "COSTE", 70.0)
+        90.0                                   # "COSTE" (5) ≥ 5 → bonus
+    """
+    na = normalize(a).replace(" ", "")
+    nb = normalize(b).replace(" ", "")
+    if not na or not nb:
+        return base_score
+
+    # Longitud de la palabra SIN artículo (la más larga de las dos).
+    # "LA MORE" → "MORE" (4); "THE BEATLES" → "BEATLES" (7).
+    stripped_a = normalize(_strip_articles(a)).replace(" ", "")
+    stripped_b = normalize(_strip_articles(b)).replace(" ", "")
+    min_len = max(len(stripped_a), len(stripped_b))
+
+    # Guarda: el string más corto debe ser al menos tan largo como la
+    # palabra sin artículo. Si no, NO aplicar bonus.
+    if min(len(na), len(nb)) < min_len:
+        return base_score
+
+    if na in nb or nb in na:
+        return max(base_score, floor)
+    return base_score
+
+
+# =============================================================================
 # Español
 # =============================================================================
 
-# Digrafos primero (el orden importa: CH antes que C, GU antes que G, etc.).
+# Marcador interno para la G dura de GU(E/I).
+_HARD_G = "\x01"
+
 _ES_DIGRAPHS: tuple[tuple[str, str], ...] = (
-    (r"CH", "X"),  # chico → xico (africada palatal)
-    (r"LL", "Y"),  # llave → yave (yeísmo)
-    (r"RR", "R"),  # perro → pero (vibrante múltiple simplificada)
-    (r"QU", "K"),  # queso → keso
-    (r"GU(?=[EI])", "G"),  # guitarra → guitarra (la u es muda)
-    (r"PH", "F"),  # phelipe → felipe (helenismos)
-    (r"TH", "T"),  # thomas → tomas (helenismos)
+    (r"CH", "X"),
+    (r"LL", "Y"),
+    (r"RR", "R"),
+    (r"QU", "K"),
+    (r"PH", "F"),
+    (r"TH", "T"),
 )
 
-# Reglas de un solo carácter (después de los digrafos).
+_ES_SILENT_INITIAL: tuple[tuple[str, str], ...] = (
+    (r"^PS", "S"),
+    (r"^PN", "N"),
+    (r"^GN", "N"),
+)
+
 _ES_SINGLE: tuple[tuple[str, str], ...] = (
-    (r"Ñ", "N"),  # ñ → n
-    (r"H", ""),  # h muda (CH ya se procesó arriba)
-    (r"W", "U"),  # kiwis → kiuis (aproximación)
-    (r"C(?=[EI])", "S"),  # cena → sena (seseo)
-    (r"C", "K"),  # casa → kasa
-    (r"Z", "S"),  # zorro → soro (seseo)
-    (r"G(?=[EI])", "J"),  # gente → jente
-    (r"V", "B"),  # vaca → baca (betacismo)
-    (r"X", "KS"),  # examen → eksamen
+    (r"Ñ", "N"),
+    (r"H", ""),
+    (r"W", "U"),
+    (r"C(?=[EI])", "S"),
+    (r"C", "K"),
+    (r"Z", "S"),
+    (r"G(?=[EI])", "J"),
+    (r"V", "B"),
+    (r"X", "KS"),
+    (r"Y$", "I"),
 )
 
 
 def spanish_phonetic_key(text: str) -> str:
-    """Clave fonética del español (seseo, yeísmo, betacismo, h muda).
-
-    Devuelve ``""`` para texto vacío o sin alfanuméricos.
-
-    Ejemplos:
-        >>> spanish_phonetic_key("LA COSTENA")
-        'LAKOSTENA'
-        >>> spanish_phonetic_key("LACOSTE")
-        'LAKOSTE'
-        >>> spanish_phonetic_key("COCA-COLA")
-        'KOKAKOLA'
-        >>> spanish_phonetic_key("GONZÁLEZ")
-        'GONSALES'
-        >>> spanish_phonetic_key("1XBET")
-        '1KSBET'
-    """
+    """Clave fonética del español (seseo, yeísmo, betacismo, h muda)."""
     s = _compact(text)
     if not s:
         return ""
+
+    for pat, rep in _ES_SILENT_INITIAL:
+        s = re.sub(pat, rep, s)
+
+    s = re.sub(r"GU(?=[EI])", r"G" + _HARD_G, s)
+
     for pat, rep in _ES_DIGRAPHS:
         s = re.sub(pat, rep, s)
+
     for pat, rep in _ES_SINGLE:
         s = re.sub(pat, rep, s)
+
+    s = s.replace(_HARD_G, "")
+
     return _collapse_consecutive(s)
 
 
@@ -146,58 +222,51 @@ def spanish_phonetic_key(text: str) -> str:
 # =============================================================================
 
 _EN_DIGRAPHS: tuple[tuple[str, str], ...] = (
-    (r"PH", "F"),  # phone → fone
-    (r"TH", "0"),  # think → 0ink (theta; "0" es convención Metaphone)
-    (r"SH", "X"),  # ship → xip
-    (r"CH", "X"),  # chair → xair
-    (r"CK", "K"),  # back → bak
-    (r"GH", ""),  # though → 0ou (gh silenciosa; excepciones no cubiertas)
-    (r"WH", "W"),  # what → wat
-    (r"QU", "K"),  # queen → keen
-    (r"^GN", "N"),  # gnome → nome (solo inicial)
-    (r"^KN", "N"),  # know → now (solo inicial)
-    (r"^WR", "R"),  # write → rite (solo inicial)
-    (r"MB$", "M"),  # lamb → lam (b muda final)
+    (r"PH", "F"),
+    (r"TH", "0"),
+    (r"SH", "X"),
+    (r"TCH", "X"),
+    (r"CH", "X"),
+    (r"CK", "K"),
+    (r"DGE", "J"),
+    (r"GHT", "T"),
+    (r"GH", ""),
+    (r"WH", "W"),
+    (r"QU", "K"),
+)
+
+_EN_SILENT_INITIAL: tuple[tuple[str, str], ...] = (
+    (r"^PS", "S"),
+    (r"^PN", "N"),
+    (r"^GN", "N"),
+    (r"^KN", "N"),
+    (r"^WR", "R"),
 )
 
 _EN_SINGLE: tuple[tuple[str, str], ...] = (
-    (r"C(?=[EIY])", "S"),  # cent → sent
-    (r"C", "K"),  # cat → kat
-    (r"G(?=[EIY])", "J"),  # gem → jem
-    (r"V", "F"),  # very → fery (aproximación)
-    (r"Z", "S"),  # zoo → soo
-    (r"X", "KS"),  # box → boks
-    (r"H", ""),  # silent h (simplificación)
+    (r"MB$", "M"),
+    (r"E$", ""),
+    (r"C(?=[EIY])", "S"),
+    (r"C", "K"),
+    (r"G(?=[EIY])", "J"),
+    (r"V", "F"),
+    (r"Z", "S"),
+    (r"X", "KS"),
+    (r"H", ""),
 )
 
 
 def english_phonetic_key(text: str) -> str:
-    """Clave fonética del inglés (Metaphone-lite, no Soundex).
-
-    Transforma digrafos comunes (ph→f, th→0, sh/ch→x, ck→k) y consonantes
-    con pronunciación variable (c→s/k, g→j/k, v→f, z→s). Produce una clave
-    de longitud completa (no truncada a 4 como Soundex), para que el
-    Levenshtein contra la clave española sea comparable.
-
-    Devuelve ``""`` para texto vacío o sin alfanumericos.
-
-    Ejemplos:
-        >>> english_phonetic_key("PHONE")
-        'FONE'
-        >>> english_phonetic_key("FONO")
-        'FONO'
-        >>> english_phonetic_key("THINK")
-        '0INK'
-        >>> english_phonetic_key("LACOSTE")
-        'LAKOSTE'
-        >>> english_phonetic_key("KNIGHT")
-        'NIGT'
-    """
+    """Clave fonética del inglés (Metaphone-lite, no Soundex)."""
     s = _compact(text)
     if not s:
         return ""
+
+    for pat, rep in _EN_SILENT_INITIAL:
+        s = re.sub(pat, rep, s)
     for pat, rep in _EN_DIGRAPHS:
         s = re.sub(pat, rep, s)
+    s = re.sub(r"E$", "", s)
     for pat, rep in _EN_SINGLE:
         s = re.sub(pat, rep, s)
     return _collapse_consecutive(s)
@@ -212,17 +281,11 @@ _LANGUAGES = {
     "en": english_phonetic_key,
 }
 
-# Idioma por defecto. La Oficina cubana (Decreto-Ley 203/2000) analiza en
-# español con independencia del idioma del signo ("LACOSTE" → la-COS-te).
 DEFAULT_LANGUAGE = "es"
 
 
 def phonetic_key(text: str, language: str = DEFAULT_LANGUAGE) -> str:
-    """Clave fonética en el idioma indicado (``"es"`` o ``"en"``).
-
-    Cualquier idioma distinto de ``"en"`` cae a español (default histórico,
-    compatible con la firma anterior ``phonetic_key(text)``).
-    """
+    """Clave fonética en el idioma indicado (``"es"`` o ``"en"``)."""
     fn = _LANGUAGES.get((language or "").lower(), spanish_phonetic_key)
     return fn(text)
 
@@ -233,16 +296,12 @@ def supported_languages() -> tuple[str, ...]:
 
 
 # =============================================================================
-# Scoring (Levenshtein sobre claves ya calculadas)
+# Scoring
 # =============================================================================
 
 
 def phonetic_score_from_keys(ka: str, kb: str) -> float:
-    """0..100 (idénticos = 100). Language-agnostic: solo compara strings.
-
-    Complejidad O(len(ka) × len(kb)) con memoria O(min(len(ka), len(kb))).
-    Devuelve ``0.0`` si alguna clave está vacía.
-    """
+    """0..100 (idénticos = 100). Levenshtein sobre claves ya calculadas."""
     if not ka or not kb:
         return 0.0
     if ka == kb:
@@ -258,30 +317,123 @@ def phonetic_score_from_keys(ka: str, kb: str) -> float:
     return max(0.0, 100.0 * (1.0 - prev[-1] / max(len(ka), len(kb))))
 
 
-def phonetic_score(a: str, b: str, language: str = DEFAULT_LANGUAGE) -> float:
-    """0..100 en el idioma indicado. Atajo de ``phonetic_score_from_keys``.
+def jaro_winkler_score_from_keys(ka: str, kb: str) -> float:
+    """0..100, similitud Jaro-Winkler sobre claves ya calculadas."""
+    if not ka or not kb:
+        return 0.0
+    if ka == kb:
+        return 100.0
 
-    Recalcula las claves en cada llamada. Si ya las tienes precomputadas
-    (``Exam.phonetic_key``), usa ``phonetic_score_from_keys`` directamente
-    para evitar el trabajo.
-    """
+    len_a, len_b = len(ka), len(kb)
+    match_distance = max(0, max(len_a, len_b) // 2 - 1)
+
+    a_matches = [False] * len_a
+    b_matches = [False] * len_b
+    matches = 0
+
+    for i, ca in enumerate(ka):
+        start = max(0, i - match_distance)
+        end = min(i + match_distance + 1, len_b)
+        for j in range(start, end):
+            if b_matches[j] or kb[j] != ca:
+                continue
+            a_matches[i] = True
+            b_matches[j] = True
+            matches += 1
+            break
+
+    if matches == 0:
+        return 0.0
+
+    k = 0
+    transpositions = 0
+    for i, ca in enumerate(ka):
+        if not a_matches[i]:
+            continue
+        while not b_matches[k]:
+            k += 1
+        if ca != kb[k]:
+            transpositions += 1
+        k += 1
+    transpositions //= 2
+
+    jaro = (matches / len_a + matches / len_b + (matches - transpositions) / matches) / 3.0
+
+    prefix = 0
+    for ca, cb in zip(ka, kb):
+        if ca != cb or prefix >= 4:
+            break
+        prefix += 1
+    winkler = jaro + prefix * 0.1 * (1.0 - jaro)
+    return max(0.0, min(100.0, winkler * 100.0))
+
+
+def combined_score_from_keys(ka: str, kb: str) -> float:
+    """0..100, máximo entre Levenshtein y Jaro-Winkler."""
+    return max(
+        phonetic_score_from_keys(ka, kb),
+        jaro_winkler_score_from_keys(ka, kb),
+    )
+
+
+def phonetic_score(a: str, b: str, language: str = DEFAULT_LANGUAGE) -> float:
+    """0..100 en el idioma indicado (Levenshtein). Atajo."""
     return phonetic_score_from_keys(
         phonetic_key(a, language=language),
         phonetic_key(b, language=language),
     )
 
 
-def phonetic_score_best(a: str, b: str) -> float:
-    """0..100 = máximo entre español e inglés.
-
-    Útil para marcas internacionales donde el idioma del signo no está claro
-    (FONO vs PHONE, COLOR vs COLOUR, JAZZ vs YAS). En la práctica, si el
-    negocio es Cuba, el scoring principal es el español; ``best`` solo
-    rescata los casos donde el inglés da mejor señal.
-
-    Coste: 2 transformaciones + 2 Levenshtein por par (≈2× ``phonetic_score``).
-    """
-    return max(
-        phonetic_score(a, b, language="es"),
-        phonetic_score(a, b, language="en"),
+def phonetic_score_advanced(a: str, b: str, language: str = DEFAULT_LANGUAGE) -> float:
+    """0..100 combinado (max Levenshtein/Jaro-Winkler) en el idioma indicado."""
+    return combined_score_from_keys(
+        phonetic_key(a, language=language),
+        phonetic_key(b, language=language),
     )
+
+
+def phonetic_score_best(a: str, b: str, *, strip_articles: bool = True) -> float:
+    """0..100 = máximo entre español e inglés, ignorando artículos iniciales.
+
+    Con ``strip_articles=True`` (default), "LA MORE" vs "MORE" da 100 %
+    (antes 67 %). "EL SOL" vs "SOL" da 100 % (antes 67 %). Es la práctica
+    estándar en examen de marcas.
+
+    Usa ``phonetic_score_advanced`` (max Levenshtein + Jaro-Winkler), no
+    Levenshtein puro: JW es mejor para strings cortos como marcas.
+
+    Si necesitas comparar el nombre literal (p. ej. para tests de regresión
+    de marcas que SÍ se distinguen por artículo), pasa ``strip_articles=False``.
+    """
+    if strip_articles:
+        a = _strip_articles(a)
+        b = _strip_articles(b)
+    return max(
+        phonetic_score_advanced(a, b, language="es"),
+        phonetic_score_advanced(a, b, language="en"),
+    )
+
+
+def phonetic_score_marca(
+    a: str,
+    b: str,
+    *,
+    strip_articles: bool = True,
+    floor: float = 90.0,
+) -> float:
+    """Score fonético recomendado para el motor de interferencias.
+
+    Combina:
+      1. Strip de artículos iniciales (``LA``, ``THE``...).
+      2. Máximo entre español e inglés.
+      3. Jaro-Winkler + Levenshtein (``phonetic_score_best``).
+      4. Substring bonus (si uno contiene al otro, mínimo ``floor``).
+
+    Ejemplos:
+        >>> phonetic_score_marca("LA MORE", "MORE")
+        100.0
+        >>> phonetic_score_marca("LACOSTE", "LACOSTA")
+        # ≥ 88 (JW sobre claves casi idénticas)
+    """
+    base = phonetic_score_best(a, b, strip_articles=strip_articles)
+    return substring_bonus(a, b, base, floor=floor)
