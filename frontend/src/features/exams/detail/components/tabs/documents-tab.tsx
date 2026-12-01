@@ -52,7 +52,7 @@ import {
   SectionCard,
   ToneBadge,
 } from '@/shared/ui/bits';
-import type { ExamDetail } from '@/shared/types';
+import type { ExamDetail, PowerValidation } from '@/shared/types';
 
 const ALLOWED_MIME = new Set(['application/pdf', 'image/png', 'image/jpeg']);
 const ALLOWED_ACCEPT = '.pdf,.png,.jpg,.jpeg';
@@ -88,6 +88,21 @@ function validateClientSide(file: File): string | null {
     return `El archivo supera el límite de ${MAX_SIZE_MB} MB.`;
   }
   return null;
+}
+
+/**
+ * True si el backend devolvió una PowerValidation vacía (sin PDF, sin OCR y
+ * sin campos). El pipeline de análisis puede crear la fila aunque no se haya
+ * subido el poder: en ese caso no tiene sentido pintar la rejilla con "—".
+ */
+function isEmptyPower(power: PowerValidation): boolean {
+  const hasDoc = Boolean(power.documentUrl);
+  const hasOcr = Boolean(power.ocrText && power.ocrText.trim().length > 0);
+  const f = power.fields;
+  const hasFields = Boolean(
+    f?.holderName || f?.representativeName || f?.powerNumber || f?.powerDate || f?.validUntil,
+  );
+  return !hasDoc && !hasOcr && !hasFields;
 }
 
 /* ------------------------- detección de tipo --------------------------- */
@@ -258,6 +273,12 @@ export function DocumentsTab({ examId, exam }: { examId: string; exam: ExamDetai
         onRetry={() => void query.refetch()}
       />
     );
+  }
+
+  // El backend devuelve 200 con PowerValidation vacío cuando no se subió el
+  // poder: mostramos "Sin Poder aportado" en lugar de la rejilla con "—".
+  if (isEmptyPower(power)) {
+    return <MissingPowerDocument exam={exam} examId={examId} />;
   }
 
   const isPdf = Boolean(power.documentUrl) && isPdfUrl(power.documentUrl);
@@ -509,8 +530,8 @@ function MissingPowerDocument({ exam, examId }: { exam: ExamDetail; examId: stri
   return (
     <div className="space-y-6">
       <SectionCard
-        title="Subir PDF del poder"
-        description="Aún no hay un documento digitalizado del poder notarial en este expediente"
+        title="Sin Poder aportado"
+        description="Aún no hay un documento digitalizado del poder notarial en este expediente. Puede subirlo ahora o dejarlo pendiente."
         contentClassName="space-y-4"
       >
         {uploadIsExamNotFound ? (

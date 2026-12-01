@@ -42,6 +42,7 @@ class ExamDocumentType(models.TextChoices):
 
     POWER = "POWER", "Poder notarial"
     CERTIFICATE = "CERTIFICATE", "Certificado"
+    APPLICATION = "APPLICATION", "Solicitud de marca (PDF original)"
     OTHER = "OTHER", "Otro"
 
 
@@ -256,6 +257,15 @@ class Exam(UUIDModel, TimeStampedModel):
         null=True,
         blank=True,
         related_name="created_exams",
+    )
+    raw_source_data = models.JSONField(
+        "datos crudos de la solicitud",
+        null=True,
+        blank=True,
+        help_text=(
+            "Payload completo del extractor: applicants (incluye co-titulares), "
+            "products, issues. TODO: reemplazar por ExamApplicant M2M en PR aparte."
+        ),
     )
 
     class Meta:

@@ -79,18 +79,11 @@ export function useExamAudit(examId: string, enabled = true) {
 }
 
 export function useDraft(examId: string) {
-  const queryClient = useQueryClient();
   return useQuery<DraftDictamen, ApiError>({
     queryKey: queryKeys.exams.draft(examId),
-    queryFn: () => {
-      const cached = queryClient.getQueryData<DraftDictamen>(queryKeys.exams.draft(examId));
-      if (cached) return Promise.resolve(cached);
-      return Promise.reject(
-        new ApiError('NOT_FOUND', 'Aún no se ha generado un borrador de dictamen para este examen.', 404),
-      );
-    },
-    staleTime: Infinity,
-    retry: false,
+    queryFn: () => getApiClient().exams.draft(examId),
+    staleTime: 30_000,
+    retry: (failureCount, error) => error.code !== 'NOT_FOUND' && failureCount < 2,
   });
 }
 
@@ -235,6 +228,11 @@ export function useDecision(examId: string) {
       getApiClient().exams.decision(examId, payload, { idempotencyKey: newIdempotencyKey() }),
     onSuccess: (_data, payload) => {
       invalidateExam(queryClient, examId);
+      // ACCEPT/REJECT congelan el borrador en backend: refetchea `isFrozen`
+      // desde GET /draft en lugar de parchear la caché a mano.
+      if (payload.decision === 'accept' || payload.decision === 'reject') {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.exams.draft(examId) });
+      }
       const messages: Record<DecisionPayload['decision'], string> = {
         accept: 'Recomendación aceptada. El examen quedó registrado.',
         correct: 'Corrección registrada. El examen pasa a revisión.',

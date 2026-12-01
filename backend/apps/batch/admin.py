@@ -12,9 +12,9 @@ class BatchJobAdmin(admin.ModelAdmin):
     list_display = (
         "pk",
         "status",
-        "total_files",
-        "processed_files",
-        "failed_files",
+        "total_items",
+        "processed_items",
+        "failed_items",
         "created_by",
         "created_at",
     )

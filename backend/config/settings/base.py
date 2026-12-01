@@ -723,4 +723,4 @@ AI_GEOGRAPHIC_TERMS = [
 
 # La validación legal definitiva sigue siendo del examinador; esto es solo un
 # primer filtro auditable y configurable sin redeploy.
-BATCH_ENABLED = env.bool("BATCH_ENABLED", default=False)
+BATCH_ENABLED = env.bool("BATCH_ENABLED", default=True)

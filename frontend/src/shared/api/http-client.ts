@@ -289,6 +289,10 @@ export function createHttpApiClient(): ApiClient {
         if (note) form.append('note', note);
         await http.post(`/exams/${id}/documents`, form);
       },
+      async draft(id: string): Promise<DraftDictamen> {
+        const { data } = await http.get<DraftDictamen>(`/exams/${id}/draft`);
+        return normalizeDraft(data);
+      },
       async generateDraft(id: string): Promise<DraftDictamen> {
         const { data } = await http.post<DraftDictamen>(`/exams/${id}/draft`);
         return normalizeDraft(data);

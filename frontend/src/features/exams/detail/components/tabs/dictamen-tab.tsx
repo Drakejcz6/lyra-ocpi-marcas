@@ -181,6 +181,27 @@ export function DictamenTab({ exam }: { exam: ExamDetail }) {
     if (queryError && !isDraftNotFound(queryError)) {
       return <ErrorState message={queryError.message} onRetry={() => draftQuery.refetch()} />;
     }
+    // Si el expediente ya tiene decisión terminal y no hay borrador en caché
+    // (fresh load), no ofrecemos "Generar borrador": el backend responde 409
+    // DRAFT_LOCKED por integridad del dictamen emitido.
+    const hasTerminalDecision = exam.status === 'APPROVED' || exam.status === 'REJECTED';
+    if (hasTerminalDecision) {
+      return (
+        <SectionCard
+          title="Dictamen congelado"
+          description="El expediente tiene una decisión final registrada."
+        >
+          <Alert role="status">
+            <Lock aria-hidden />
+            <AlertTitle>No es posible generar un nuevo borrador</AlertTitle>
+            <AlertDescription>
+              El examen fue {exam.status === 'APPROVED' ? 'aprobado' : 'rechazado'} y el
+              dictamen emitido queda congelado para preservar su integridad legal.
+            </AlertDescription>
+          </Alert>
+        </SectionCard>
+      );
+    }
     return (
       <SectionCard
         title="Borrador de dictamen"

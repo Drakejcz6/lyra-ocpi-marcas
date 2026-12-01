@@ -1,10 +1,8 @@
 """Servicios de batch: creación de lotes, límites de operación y retención.
 
-- `create_batch`: alta del lote con auditoría (sin cambios).
-- `assert_batch_limits`: frontera única de los límites P2.4 (cantidad, tamaño
-  por archivo y total), compartida por la vía multipart (BatchUploadSerializer)
-  y la vía JSON stub (BatchUploadView) — sin duplicar la regla de negocio.
-- `purge_old_batch_results`: retención de resultados de lotes (hallazgo P2.5).
+- `create_batch`: alta del lote a partir de expedientes YA existentes.
+- `assert_batch_limits`: frontera única del límite de ítems por lote.
+- `purge_old_batch_results`: retención de resultados de lotes.
 """
 
 import uuid
@@ -22,21 +20,30 @@ from apps.common.retention import PurgeReport
 
 
 @transaction.atomic
-def create_batch(*, file_names: list[str], created_by: Any = None, request: Any = None) -> BatchJob:
-    """Crea el BatchJob con un ítem QUEUED por archivo y audita BATCH_UPLOADED."""
+def create_batch(*, exams: list, created_by: Any = None, request: Any = None) -> BatchJob:
+    """Crea el BatchJob con un ítem QUEUED por expediente y audita BATCH_UPLOADED.
+
+    `exams` es la lista YA resuelta y validada (existencia, visibilidad y
+    elegibilidad se comprueban en la vista vía `_resolve_exams_for_batch`).
+    El ítem persiste `exam_id` y datos denormalizados (`exam_label`,
+    `applicant_name`, `trademark_name`) para que el listado de progreso no
+    requiera joins y sobreviva a borrados del exam.
+    """
     job = BatchJob.objects.create(
-        total_files=len(file_names),
+        total_items=len(exams),
         created_by=created_by,
         results=[
             {
                 "id": uuid.uuid4().hex,
-                "file_name": name,
+                "exam_id": str(exam.pk),
+                "exam_label": exam.file_number,
+                "applicant_name": exam.applicant.name,
+                "trademark_name": exam.trademark_name or "",
                 "status": BatchItemState.QUEUED,
-                "exam_id": None,
                 "confidence": None,
                 "error": None,
             }
-            for name in file_names
+            for exam in exams
         ],
     )
     record_audit_event(
@@ -45,86 +52,57 @@ def create_batch(*, file_names: list[str], created_by: Any = None, request: Any 
         resource_id=str(job.pk),
         actor=created_by,
         target=f"lote-{str(job.pk)[:8]}",
-        payload={"total": len(file_names)},
+        payload={
+            "total": len(exams),
+            "examIds": [str(exam.pk) for exam in exams],
+        },
         request=request,
     )
     return job
 
 
-def assert_batch_limits(*, file_count: int, file_sizes: list[int] | None = None) -> None:
-    """Límites duros de lote (hallazgo P2.4): frontera única para ambas vías.
+def assert_batch_limits(*, item_count: int) -> None:
+    """Límite duro de lote: cantidad de expedientes por lote.
 
-    La regla vive en services (no duplicada en serializer ni vista). Lanza
-    `ApiError 400 VALIDATION` con `details.reason` legible por el frontend:
+    Lanza `ApiError 400 VALIDATION` con `details.reason` legible:
 
-    - `BATCH_EMPTY`: 0 archivos.
-    - `BATCH_TOO_MANY_FILES`: `file_count > BATCH_MAX_FILES`.
-    - `BATCH_FILE_TOO_LARGE`: algún tamaño > `BATCH_MAX_FILE_MB` (solo multipart;
-      la vía JSON stub no transporta bytes).
-    - `BATCH_TOTAL_TOO_LARGE`: suma de tamaños > `BATCH_MAX_TOTAL_MB` (ídem).
+    - `BATCH_EMPTY`: 0 expedientes.
+    - `BATCH_TOO_MANY_ITEMS`: `item_count > BATCH_MAX_FILES`.
 
-    El orden es deliberado (rechazo barato primero): cantidad -> tamaño por
-    archivo -> total; la validación profunda por magic bytes (P2.3) corre
-    después en el serializer.
+    El límite `BATCH_MAX_FILES` (settings) solo puede ENDURECER el techo duro
+    del contrato (MAX_ITEMS = 10), nunca superarlo.
     """
-    max_files = int(settings.BATCH_MAX_FILES)
-    if file_count <= 0:
+    if item_count <= 0:
         raise ApiError(
             code="VALIDATION",
-            message="El lote no contiene archivos.",
+            message="El lote no contiene expedientes.",
             status_code=400,
             details={"reason": "BATCH_EMPTY"},
         )
-    if file_count > max_files:
-        raise ApiError(
-            code="VALIDATION",
-            message=(f"El lote admite un máximo de {max_files} archivos (recibidos {file_count})."),
-            status_code=400,
-            details={
-                "reason": "BATCH_TOO_MANY_FILES",
-                "maxFiles": max_files,
-                "received": file_count,
-            },
-        )
-    if file_sizes is None:
-        return
-    max_file_mb = int(settings.BATCH_MAX_FILE_MB)
-    max_file_bytes = max_file_mb * 1024 * 1024
-    if any(size > max_file_bytes for size in file_sizes):
-        raise ApiError(
-            code="VALIDATION",
-            message=f"Cada archivo admite un máximo de {max_file_mb} MB.",
-            status_code=400,
-            details={"reason": "BATCH_FILE_TOO_LARGE", "maxFileMb": max_file_mb},
-        )
-    max_total_mb = int(settings.BATCH_MAX_TOTAL_MB)
-    total_bytes = sum(file_sizes)
-    total_mb = round(total_bytes / (1024 * 1024), 1)
-    if total_bytes > max_total_mb * 1024 * 1024:
+    max_items = int(settings.BATCH_MAX_FILES)
+    if item_count > max_items:
         raise ApiError(
             code="VALIDATION",
             message=(
-                f"El lote admite un máximo total de {max_total_mb} MB "
-                f"(recibidos {total_mb} MB)."
+                f"El lote admite un máximo de {max_items} expedientes "
+                f"(recibidos {item_count})."
             ),
             status_code=400,
             details={
-                "reason": "BATCH_TOTAL_TOO_LARGE",
-                "maxTotalMb": max_total_mb,
-                "totalMb": total_mb,
+                "reason": "BATCH_TOO_MANY_ITEMS",
+                "maxItems": max_items,
+                "received": item_count,
             },
         )
 
 
 @transaction.atomic
 def purge_old_batch_results(*, dry_run: bool = True, now: datetime | None = None) -> PurgeReport:
-    """Elimina BatchJob fuera de la ventana RETENTION_BATCH_RESULTS_DAYS (P2.5).
+    """Elimina BatchJob fuera de la ventana RETENTION_BATCH_RESULTS_DAYS.
 
     Solo elimina el REGISTRO operacional del lote (job + results JSONField):
-    los Exámenes creados por el lote son registros de negocio y NO se tocan.
-    AuditEvent es append-only y nunca se borra ni se modifica. Toda purga real
-    queda auditada con BATCH_RESULTS_PURGED en la MISMA transacción; con
-    dry_run=True (seguro por defecto) solo cuenta candidatos.
+    los Exámenes agrupados son registros de negocio y NO se tocan. AuditEvent
+    es append-only y nunca se borra ni se modifica.
     """
     reference = now or timezone.now()
     days = int(settings.RETENTION_BATCH_RESULTS_DAYS)

@@ -1,8 +1,8 @@
 {
-  "count": 9987,
+  "count": 9989,
   "dim": 768,
   "model_version": "v1.4.2",
-  "generated_at": "2026-11-28T19:54:33.008141+00:00",
+  "generated_at": "2026-12-01T08:04:07.403532+00:00",
   "mode": "incremental",
   "status_filter": "all"
 }
