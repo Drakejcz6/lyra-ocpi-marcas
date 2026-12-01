@@ -28,7 +28,7 @@ class NizaGlossaryItem(UUIDModel):
     niza_class = models.PositiveIntegerField(
         "clase de Niza", validators=[MinValueValidator(1), MaxValueValidator(45)]
     )
-    term = models.CharField("término", max_length=255, db_index=True)
+    term = models.CharField("término", max_length=500, db_index=True)
     class_description = models.CharField(
         "descripción de la clase", max_length=500, blank=True, default=""
     )

@@ -1,54 +1,55 @@
 """Serializers de batch (claves camelCase exactas del contrato BatchStatus)."""
 
-from typing import Any
-
 from rest_framework import serializers
 
-from apps.batch.models import MAX_FILES, BatchJob
+from apps.batch.models import MAX_ITEMS, BatchJob
 from apps.batch.services import assert_batch_limits
-from apps.common.validators import validate_upload_file
 
 
-class BatchUploadSerializer(serializers.Serializer):
-    """Multipart de POST /batch: límites de lote (P2.4) + validación profunda (P2.3).
+class BatchCreateSerializer(serializers.Serializer):
+    """Payload JSON de POST /batch: {exam_ids: [UUID, ...]}.
 
-    Solo aplica a archivos REALES (`request.FILES`): la vía JSON
-    {files: [names]} del pipeline stub no transporta bytes y conserva su
-    validación por extensión y sus límites en la vista (misma frontera
-    `assert_batch_limits`). Primero corren los rechazos BARATOS de lote
-    (cantidad -> tamaño por archivo -> total, hallazgo P2.4) y después la
-    validación profunda por archivo (`validate_upload_file`: magic bytes vía
-    libmagic + coherencia extensión/MIME declarado + tamaño UPLOAD_MAX_MB);
-    cualquier violación levanta ApiError 400 (VALIDATION con
-    `details.reason` para los límites de lote; INVALID_FILE_TYPE o VALIDATION
-    para el archivo), que preserva el envelope del contrato.
+    Reglas:
+    - No vacío y ≤ MAX_ITEMS (techo duro del contrato).
+    - Dedupe silencioso preservando el orden de primera aparición.
+    - El límite efectivo (BATCH_MAX_FILES, settings) se valida en
+      `assert_batch_limits` DESPUÉS del dedupe.
     """
 
-    files = serializers.ListField(
-        child=serializers.FileField(),
+    exam_ids = serializers.ListField(
+        child=serializers.UUIDField(),
         allow_empty=False,
-        # Techo duro del contrato (10): BATCH_MAX_FILES solo lo endurece.
-        max_length=MAX_FILES,
+        max_length=MAX_ITEMS,
     )
 
-    def validate_files(self, files: list[Any]) -> list[Any]:
-        """Límites de lote (P2.4) y luego magic bytes/tamaño por archivo (P2.3)."""
-        assert_batch_limits(
-            file_count=len(files),
-            file_sizes=[int(uploaded_file.size or 0) for uploaded_file in files],
-        )
-        for uploaded_file in files:
-            validate_upload_file(uploaded_file)
-        return files
+    def validate_exam_ids(self, exam_ids: list) -> list:
+        seen: set[str] = set()
+        unique: list = []
+        for exam_id in exam_ids:
+            key = str(exam_id)
+            if key in seen:
+                continue
+            seen.add(key)
+            unique.append(exam_id)
+        assert_batch_limits(item_count=len(unique))
+        return unique
 
 
 class BatchItemSerializer(serializers.Serializer):
-    """Contrato `BatchItem`: resultado de un archivo dentro del lote."""
+    """Contrato `BatchItem`: resultado de un EXPEDIENTE dentro del lote.
+
+    - `examId` es no nulo en el nuevo contrato (el expediente ya existía al
+      crear el lote); se mantiene `allow_null` por tolerancia ante datos
+      legacy residuales.
+    - `examLabel` es el `file_number` denormalizado (antes `fileName`).
+    """
 
     id = serializers.CharField()
-    fileName = serializers.CharField(source="file_name")
-    status = serializers.CharField()
     examId = serializers.CharField(source="exam_id", allow_null=True)
+    examLabel = serializers.CharField(source="exam_label")
+    applicantName = serializers.CharField(source="applicant_name")
+    trademarkName = serializers.CharField(source="trademark_name", allow_blank=True)
+    status = serializers.CharField()
     confidence = serializers.FloatField(allow_null=True)
     error = serializers.CharField(allow_null=True)
 
@@ -57,9 +58,9 @@ class BatchStatusSerializer(serializers.Serializer):
     """Contrato `BatchStatus`: estado global del lote con sus ítems."""
 
     id = serializers.CharField()
-    total = serializers.IntegerField(source="total_files")
-    processed = serializers.IntegerField(source="processed_files")
-    failed = serializers.IntegerField(source="failed_files")
+    total = serializers.IntegerField(source="total_items")
+    processed = serializers.IntegerField(source="processed_items")
+    failed = serializers.IntegerField(source="failed_items")
     status = serializers.CharField()
     createdAt = serializers.DateTimeField(source="created_at")
     items = BatchItemSerializer(source="results", many=True)
